@@ -2,7 +2,7 @@
 
 SNESNext turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.2.
+version 0.3.
 
 | | |
 | --- | --- |

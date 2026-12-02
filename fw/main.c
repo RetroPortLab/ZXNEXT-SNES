@@ -10,7 +10,7 @@
 #include "input.h"
 #include "fatfs/ff.h"
 
-#define VERSION "SNESNext 0.2"
+#define VERSION "SNESNext 0.3"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -558,7 +558,10 @@ static void draw_menu(void)
 			case MI_SWAP:     osd_item(l, IC_JOYSTICK, "Player 1", joyswap ? "left port" : "right port", sel, 1); break;
 			case MI_REGION:   osd_item(l, IC_VIDEO, "Video region", region == 1 ? "NTSC 60 Hz" : region == 2 ? "PAL 50 Hz" : rom_pal ? "Auto: PAL" : "Auto: NTSC", sel, 1); break;
 			case MI_F256:     osd_item(l, IC_VIDEO, "Force 256px", force256 ? "on" : "off", sel, 1); break;
-			case MI_ASPECT:   osd_item(l, IC_VIDEO, "Aspect ratio", !hdmi720 ? "4:3 (480p)" : aspect43 ? "4:3" : "sharp, wider", sel, 1); break;
+			case MI_ASPECT:   // 480p is always 4:3: show the line greyed out and skip over it
+			                  if (!hdmi720) { osd_item(l, IC_VIDEO, "Aspect ratio", "4:3 (480p)", 0, 0); osd_style(l, ST_DIM); }
+			                  else osd_item(l, IC_VIDEO, "Aspect ratio", aspect43 ? "4:3" : "sharp, wider", sel, 1);
+			                  break;
 			case MI_BLEND:    osd_item(l, IC_VIDEO, "Hires blend", blend ? "on" : "off", sel, 1); break;
 			case MI_SCAN:     osd_item(l, IC_VIDEO, "Scanlines", scan_names[scanlines], sel, 1); break;
 			case MI_HDMI:     osd_item(l, IC_AUDIO, "HDMI audio", hdmi_audio ? "on" : "off (DVI)", sel, 1); break;
@@ -636,8 +639,10 @@ static void menu_key(int k)
 	if (menu_mode == M_MAIN) {
 		int d = k == MK_LEFT ? -1 : 1;
 		switch (k) {
-		case MK_UP:   menu_sel = (menu_sel + MAIN_ITEMS - 1) % MAIN_ITEMS; break;
-		case MK_DOWN: menu_sel = (menu_sel + 1) % MAIN_ITEMS; break;
+		case MK_UP:   menu_sel = (menu_sel + MAIN_ITEMS - 1) % MAIN_ITEMS;
+		              if (menu_sel == MI_ASPECT && !hdmi720) menu_sel--; break;
+		case MK_DOWN: menu_sel = (menu_sel + 1) % MAIN_ITEMS;
+		              if (menu_sel == MI_ASPECT && !hdmi720) menu_sel++; break;
 		case MK_ESC: case MK_BACK: menu_close(); return;
 		case MK_LEFT: case MK_RIGHT: case MK_ENTER:
 			switch (menu_sel) {
@@ -647,7 +652,7 @@ static void menu_key(int k)
 			case MI_SWAP:     joyswap = !joyswap; core_write(); cfg_save(); break;
 			case MI_REGION:   region = (region + (d < 0 ? 2 : 1)) % 3; cfg_save(); console_restart(); break;
 			case MI_F256:     force256 = !force256; set_video(); cfg_save(); break;
-			case MI_ASPECT:   aspect43 = !aspect43; set_video(); cfg_save(); break;
+			case MI_ASPECT:   if (hdmi720) { aspect43 = !aspect43; set_video(); cfg_save(); } break;
 			case MI_BLEND:    blend = !blend; core_write(); cfg_save(); break;
 			case MI_SCAN:     scanlines = (scanlines + d) & 3; set_video(); cfg_save(); break;
 			case MI_HDMI:     hdmi_audio = !hdmi_audio; set_video(); cfg_save(); break;
