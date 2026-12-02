@@ -9,6 +9,8 @@
 //   (720p)   = 950 / 30.25  = 31.405 MHz  into a PLL (VCO x45 = 1413.2 MHz):
 //   clk_hd   = 1413.2 / 20  = 70.661 MHz  1280x720p pixel clock
 //   clk_hd5  = 1413.2 / 4   = 353.31 MHz  720p HDMI serialiser
+//   clk_fl   = 1413.2 / 17  = 83.13 MHz   quad reads of the configuration flash
+//                                         (its limit for that read is 84 MHz)
 //
 // (CLKOUT0 fractional takes CLKOUT5's counter, so clk_snes is on CLKOUT6;
 // that needs an integer CLKFBOUT, hence 950 MHz rather than PCENext's 943.75.)
@@ -33,6 +35,7 @@ module clocks_snes
 	output clk_ph,
 	output clk_vid,
 	output clk_vid5,
+	output clk_fl,
 	output locked
 );
 
@@ -90,7 +93,7 @@ BUFG b1  (.I(c1), .O(clk_pix));
 BUFG b3  (.I(c3), .O(clk_ph));
 
 // 720p: 70.66 MHz and five times it, in phase, from a PLL
-wire c0b, pfb, pfb_buf, p0, p1;
+wire c0b, pfb, pfb_buf, p0, p1, p2;
 BUFG b0 (.I(c0), .O(c0b));
 PLLE2_BASE #(
 	.BANDWIDTH      ("OPTIMIZED"),
@@ -99,6 +102,7 @@ PLLE2_BASE #(
 	.CLKFBOUT_MULT  (45),        // VCO 1413.2 MHz
 	.CLKOUT0_DIVIDE (20),        // 70.661 MHz
 	.CLKOUT1_DIVIDE (4),         // 353.31 MHz
+	.CLKOUT2_DIVIDE (17),        // 83.13 MHz
 	.STARTUP_WAIT   ("FALSE")
 ) pll (
 	.CLKIN1  (c0b),
@@ -106,12 +110,13 @@ PLLE2_BASE #(
 	.CLKFBOUT(pfb),
 	.CLKOUT0 (p0),
 	.CLKOUT1 (p1),
-	.CLKOUT2 (), .CLKOUT3 (), .CLKOUT4 (), .CLKOUT5 (),
+	.CLKOUT2 (p2), .CLKOUT3 (), .CLKOUT4 (), .CLKOUT5 (),
 	.LOCKED  (locked_p),
 	.PWRDWN  (1'b0),
 	.RST     (~locked_m)
 );
 BUFG bpfb (.I(pfb), .O(pfb_buf));
+BUFG bfl  (.I(p2), .O(clk_fl));
 
 // the output clocks: 480p or 720p
 BUFGMUX_CTRL mvid  (.I0(c1), .I1(p0), .S(sel720), .O(clk_vid));

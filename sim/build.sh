@@ -24,7 +24,7 @@ if [ ! -x $BD/mkimg ]; then
 fi
 ./$BD/mkimg $BD/sd.img 64 /snes/snesnext.cfg=$BD/snesnext.cfg $EXTRA_FILES >/dev/null
 if [ ! -f $BD/snes.v ] || [ -n "$(find $ROOT/rtl $ROOT/tools/snes_verilog.sh -newer $BD/snes.v)" ]; then $ROOT/tools/snes_verilog.sh $BD/snes.v; fi
-NEXT="$ROOT/next/snesnext_core.v $ROOT/next/video_snes.v $ROOT/next/next_io.v $ROOT/next/host_soc.v \
+NEXT="$ROOT/next/snesnext_core.v $ROOT/next/video_snes.v $ROOT/next/next_io.v $ROOT/next/flash_qread.v $ROOT/next/host_soc.v \
       $ROOT/next/picorv32.v $ROOT/next/osd.v \
       $ROOT/next/hdmi/packet_assembler.sv $ROOT/next/hdmi/packet_picker.sv $ROOT/next/hdmi/audio_clock_regeneration_packet.sv \
       $ROOT/next/hdmi/audio_sample_packet.sv $ROOT/next/hdmi/audio_info_frame.sv \

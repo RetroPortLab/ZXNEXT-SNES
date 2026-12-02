@@ -60,6 +60,14 @@ module snesnext_core #(
 	output        flash_cs_n,
 	output        flash_sel,
 	input         flash_miso,
+	// and its quad read (flash_qread.v), for the speed test
+	input         clk_fl,
+	output        fq_mode,
+	output        fq_cs_n,
+	output        fq_sck,
+	output  [3:0] fq_oe,
+	output  [3:0] fq_do,
+	input   [3:0] fq_di,
 
 	// PS/2
 	input   [1:0] ps2_clk_in,
@@ -124,6 +132,10 @@ reg [2:0] btn_s1 = 0, btn_s2 = 0;
 always @(posedge clk_sys) begin btn_s1 <= ~buttons_n; btn_s2 <= btn_s1; end
 
 wire soc_sd_cs_n, soc_sd_card, soc_flash;
+wire  [3:0] ak_cs;
+wire        ak_wr, ak_rd;
+wire [15:0] ak_din, ak_dout;
+wire  [6:0] ak_status;
 assign sd_cs_n    = soc_sd_cs_n |  soc_sd_card | soc_flash;
 assign sd_cs1_n   = soc_sd_cs_n | ~soc_sd_card | soc_flash;
 assign flash_cs_n = soc_sd_cs_n | ~soc_flash;
@@ -174,7 +186,7 @@ host_soc #(
 	.tst_we       (tst_we),
 	.tst_wdata    (tst_wdata),
 	.tst_rdata    (tst_rdata),
-	.ak_cs(), .ak_wr(), .ak_rd(), .ak_din(), .ak_dout(16'd0), .ak_status(7'd0),
+	.ak_cs(ak_cs), .ak_wr(ak_wr), .ak_rd(ak_rd), .ak_din(ak_din), .ak_dout(ak_dout), .ak_status(ak_status),
 	.cdda_wr(), .cdda_din(), .cdda_flush(),
 	.joy_raw      ({ext_r[4:0], joy_r, ext_l[4:0], joy_l}),
 	.joy_mask     (kpad),
@@ -195,6 +207,12 @@ host_soc #(
 	.brm_q        (8'd0),
 	.brm_dirty    (bsram_dirty),
 	.brm_dirty_clr(brm_dirty_clr)
+);
+
+flash_qread fq
+(
+	.clk_sys(clk_sys), .ak_cs(ak_cs), .ak_wr(ak_wr), .ak_rd(ak_rd), .ak_din(ak_din), .ak_dout(ak_dout), .ak_status(ak_status),
+	.clk_fl(clk_fl), .q_mode(fq_mode), .q_cs_n(fq_cs_n), .q_sck(fq_sck), .q_oe(fq_oe), .q_do(fq_do), .q_di(fq_di)
 );
 
 next_keyb keyb (.clk(clk_sys), .row_n(keyb_row_n), .col_n(keyb_col_n), .matrix(keyb_matrix));

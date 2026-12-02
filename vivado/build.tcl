@@ -36,6 +36,7 @@ read_verilog [list \
 	$root/next/clocks_snes.v \
 	$root/next/video_snes.v \
 	$root/next/next_io.v \
+	$root/next/flash_qread.v \
 	$root/next/host_soc.v \
 	$root/next/picorv32.v \
 	$root/next/osd.v ]

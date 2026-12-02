@@ -76,29 +76,32 @@ module snesnext_top
 	output        esp_cts_n_o,
 	output        bus_int_n_o,
 	output        flash_cs_n_o,
-	output        flash_mosi_o,     // D00
-	input         flash_miso_i,     // D01
-	output        flash_wp_n_o,     // D02: held low (write protect)
-	output        flash_hold_n_o    // D03: held high
+	inout   [3:0] flash_d_io        // D00 (MOSI), D01 (MISO), D02, D03
 );
 
 assign audioint_o   = 1'b0;
 assign esp_tx_o     = 1'b1;
 assign esp_cts_n_o  = 1'b1;
 assign bus_int_n_o  = 1'b1;
-wire   flash_cs_n, flash_sel;
-assign flash_cs_n_o   = flash_cs_n;
-assign flash_mosi_o   = sd_mosi_o;
-assign flash_wp_n_o   = 1'b0;
-assign flash_hold_n_o = 1'b1;
+// Plain SPI (the firmware's ID and slow reads): D0 out, D1 in, D2 and D3
+// left to their pull-ups.  Quad reads (flash_qread.v): all four both ways.
+wire        flash_cs_n, flash_sel;
+wire        clk_fl, fq_mode, fq_cs_n, fq_sck;
+wire  [3:0] fq_oe, fq_do;
+assign flash_cs_n_o  = fq_mode ? fq_cs_n : flash_cs_n;
+assign flash_d_io[0] = fq_mode ? (fq_oe[0] ? fq_do[0] : 1'bz) : sd_mosi_o;
+assign flash_d_io[1] = (fq_mode & fq_oe[1]) ? fq_do[1] : 1'bz;
+assign flash_d_io[2] = (fq_mode & fq_oe[2]) ? fq_do[2] : 1'bz;
+assign flash_d_io[3] = (fq_mode & fq_oe[3]) ? fq_do[3] : 1'bz;
 
 // the flash clock is the FPGA's CCLK pin, reached through STARTUPE2; it only
-// runs while the firmware has the flash selected (SPI_CTRL bit 2)
+// runs while the firmware has the flash selected (SPI_CTRL bit 2), or
+// during a quad read
 STARTUPE2 #(.PROG_USR("FALSE"), .SIM_CCLK_FREQ(0.0)) startup
 (
 	.CFGCLK(), .CFGMCLK(), .EOS(), .PREQ(),
 	.CLK(1'b0), .GSR(1'b0), .GTS(1'b0), .KEYCLEARB(1'b1), .PACK(1'b0),
-	.USRCCLKO(sd_sclk_o & flash_sel), .USRCCLKTS(1'b0),
+	.USRCCLKO(fq_mode ? fq_sck : (sd_sclk_o & flash_sel)), .USRCCLKTS(1'b0),
 	.USRDONEO(1'b1), .USRDONETS(1'b1)
 );
 
@@ -120,6 +123,7 @@ clocks_snes clocks
 	.clk_ph  (clk_ph),
 	.clk_vid (clk_vid),
 	.clk_vid5(clk_vid5),
+	.clk_fl  (clk_fl),
 	.locked  (locked)
 );
 
@@ -172,7 +176,14 @@ snesnext_core core
 	.sd_miso     (sd_miso_i),
 	.flash_cs_n  (flash_cs_n),
 	.flash_sel   (flash_sel),
-	.flash_miso  (flash_miso_i),
+	.flash_miso  (flash_d_io[1]),
+	.clk_fl      (clk_fl),
+	.fq_mode     (fq_mode),
+	.fq_cs_n     (fq_cs_n),
+	.fq_sck      (fq_sck),
+	.fq_oe       (fq_oe),
+	.fq_do       (fq_do),
+	.fq_di       (flash_d_io),
 	.ps2_clk_in  ({ps2_pin6_io, ps2_clk_io}),
 	.ps2_dat_in  ({ps2_pin2_io, ps2_data_io}),
 	.ps2_clk_low (ps2_clk_low),
