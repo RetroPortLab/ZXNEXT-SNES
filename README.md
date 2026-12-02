@@ -1,0 +1,85 @@
+# SNESNext: Super Nintendo for the ZX Spectrum Next KS3
+
+SNESNext turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
+It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
+version 0.2.
+
+| | |
+| --- | --- |
+| Games | LoROM, HiROM and ExHiROM cartridges (`.sfc`, `.smc`; a 512-byte copier header is skipped) up to 3.75 MB, with battery saves (`.srm`) |
+| Special chips | DSP-1, DSP-1B, DSP-2, DSP-3, DSP-4 (Super Mario Kart, Pilotwings ...) and OBC1. The DSP games need the chip's own ROM in `/snes`: `dsp1.rom` or `dsp1b.rom` (either works for both), `dsp2.rom`, `dsp3.rom`, `dsp4.rom` (8192 bytes each, the files other emulators use) |
+| Not built | Super FX, SA-1, CX4, S-DD1, SPC7110, ST010/ST011 (no room in the KS3's FPGA); the menu says so when you load one |
+| Video | HDMI at 720 x 480 (default) or 1280 x 720, 60 Hz (50 Hz for PAL games), with sound; VGA at 31 kHz, or 15 kHz RGB for SCART |
+| Controls | Two Next joystick ports (Atari 2-button sticks or Mega Drive 3/6-button pads), Next keyboard, PS/2 keyboard |
+
+## Installing
+
+1. Copy `sdcard/machines/snes` (`core3.bit`, `core.cfg`, `core.nxi`) to
+   `/machines/snes` on the Next's SD card.
+2. Put your games in `/snes` (subfolders are fine). `/snes` can be on either
+   of the Next's SD cards.
+3. On the Next's cores screen choose **Super Nintendo** and flash it.
+
+Settings are saved in `/snes/snesnext.cfg`; each game's save RAM in
+`<game>.srm` next to it, a second or so after the game writes it.
+
+## Menu
+
+Open and close it with the Next's **Drive** button, **Extend + Enter**, or
+**F12** on a PS/2 keyboard. A joystick works in it too (fire 1 = choose,
+fire 2 = back). The menu opens at power-on, or the last game starts.
+
+| Item | Choices |
+| --- | --- |
+| Game | the file list (both SD cards) |
+| Reset console | |
+| Mega Drive pads | on: scan 3/6-button pads |
+| Player 1 | right or left joystick port |
+| Video region | Auto (as the game says), NTSC 60 Hz, PAL 50 Hz |
+| Force 256px | on: hires and pseudo-hires lines are shown as 256 pixels |
+| Aspect ratio | 720p: 4:3 (896 wide, the default) or sharp (1024 wide, every dot 4 pixels). 480p is always 4:3 and says so to the display |
+| Hires blend | blend pseudo-hires (some games' transparency effects) |
+| Scanlines | off, 25 %, 50 %, 75 % |
+| HDMI audio | off sends plain DVI |
+| HDMI video | 480p (the default) or 720p (VGA off) |
+| VGA | as the Next is set up, 31 kHz, 15 kHz RGB |
+| Start last game | at power-on |
+
+Pads: B = fire 1 (Mega Drive B), A = fire 2 (C), Y = A, X = Y, L = X,
+R = Z, Start, Select = Mode. Keyboard: cursor keys, Z = B, X = A, A = Y,
+S = X, Q = L, W = R, Space = Select, Enter = Start.
+
+## Building (Windows)
+
+Double-click `build_all.bat` (it finds Vivado, builds, and copies the core to
+any Next SD card it sees), or in the Vivado Tcl Shell:
+
+```
+cd C:/snesnext/vivado
+source build.tcl
+```
+
+The menu firmware comes ready-built (`fw/hex/fw_?.hex`); `make` in `fw/`
+(clang/LLVM) rebuilds it.
+
+## How it works
+
+- `rtl/`: MiSTer's SNES VHDL (CPU, PPU, SMP, DSP, cartridge map), with
+  vendor-neutral RAM wrappers (`snes_ram.vhd`) and no Game Genie.
+- `next/snesnext_core.v`: the console, the control CPU (PicoRV32: SD card,
+  menu, ROM loading), the SRAM controller and the pads. Video RAM and sound
+  RAM are block RAM; ROM, work RAM and save RAM are in the 4 MB SRAM, read at
+  each bus cycle's SYSCLKR_CE (as MiSTer's SDRAM) and ready 2 master clocks
+  later.
+- `next/clocks_snes.v`: one MMCM (VCO 950 MHz) for the master clock, the
+  control CPU and 480p, and a PLL for 720p at master clock x 36/11, so a SNES
+  line is exactly three 1488-clock 720p lines.
+- `next/video_snes.v`: a 4-line buffer; 720p shows each line three times and
+  each dot as 4 pixels (2 in hires), 1024 pixels wide; 480p twice, 704 wide.
+  The output is locked to the console each frame, its length worked out from
+  the last frame of the same field, so it runs in step without adjusting.
+- `sim/`: Verilator simulation (`ROM=game.sfc sim/build.sh 600`).
+
+## Licence
+
+GPL v3, as the MiSTer core.

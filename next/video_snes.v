@@ -1,0 +1,526 @@
+// SNESNext video: the SNES picture to 1280x720p or 720x480p 60 Hz for HDMI
+// and VGA, or 15 kHz RGB for SCART, with the OSD.
+//
+// A SNES line is 1364 master clocks (341 dots of 4).  The PPU gives two
+// colours a dot, main screen then sub screen (DOTCLK low / high): both are
+// pixels in hires (512 a line), otherwise the main one is shown twice.  The
+// line's 512 half-dots go into a 4-line buffer, 15-bit colour.
+//
+// 720p: clk_vid = master clock x 36/11 (70.661 MHz, clocks_snes.v), so a
+// SNES line lasts exactly three 1488-clock output lines; each SNES line is
+// shown three times, every half-dot two pixels wide (a dot 4, hires 2: no
+// uneven pixels), 1024 pixels in the middle of 1280.  The frame is 3 x the
+// SNES's lines (786 NTSC, 936 PAL).
+// 480p: 27.143 MHz (master clock x 44/35), 525 lines; each SNES line is
+// shown twice, 704 pixels wide.
+//
+// The output frame is re-aligned to the SNES's once a frame.  Its length is
+// worked out in advance from the SNES frame of the same field (NTSC frames
+// alternate: every second one has a line 4 master clocks short), so the
+// counters are normally already right at the lock: the clocks are shared
+// out over the picture lines (some one clock longer or shorter), and every
+// blanking line has the same length (the HDMI data islands rely on it).
+//
+// GPL-3.0
+
+module video_snes
+(
+	// SNES side (clk_snes)
+	input         clk_snes,
+	input   [7:0] r_in, g_in, b_in,
+	input         dotclk,
+	input         hde_in,       // picture dots of a line
+	input         vde_in,       // picture lines of a frame
+	input         hs_in, vs_in, // the SNES's own syncs (active high), for 15 kHz RGB
+	input         field_in,
+	input         interlace_in,
+	input         v224_in,
+	input         hires_in,     // both half-dots are pixels; else the first (main screen) is shown twice
+	input         rgb15k,
+	input         clk_sys,
+	input  [15:0] pcm_l,
+	input  [15:0] pcm_r,
+	input         pcm_ce,
+
+	// options (any clock, quasi-static)
+	input   [1:0] scanlines,    // 0 off, 1 25 %, 2 50 %, 3 75 %
+	input         dvi_mode,
+	input         aspect43,     // 720p: 896 pixels wide (4:3) instead of 1024 (sharp: 4 pixels a dot)
+	input         mode720,      // HDMI as 1280x720p (clk_vid then 70.66 MHz) instead of 720x480p
+
+	// OSD (clk_sys port, from the control CPU)
+	input         io_osd,
+	input         io_strobe,
+	input  [15:0] io_din,
+
+	// clk_pix: 27.14 MHz, the 15 kHz RGB path; clk_vid: the output pixel
+	// clock, clk_pix or 70.66 MHz (720p), clk_x5 five times it
+	input         clk_pix,
+	input         clk_vid,
+	input         clk_x5,
+	input         rst,
+
+	output reg [7:0] vga_r, vga_g, vga_b,
+	output reg    vga_hs, vga_vs,
+
+	output  [3:0] tmds_p,
+	output  [3:0] tmds_n,
+
+	// measurements for the menu's info line (quasi-static)
+	output reg [9:0]  dbg_snes_lines = 0,   // SNES lines per frame
+	output reg [19:0] dbg_frame_clks = 0,   // master clocks per frame
+	output reg [9:0]  dbg_lock_v = 0,       // output line counter when the frame lock hits
+	output reg [10:0] dbg_out_lines = 0     // output lines between two locks
+);
+
+function [7:0] x8(input [4:0] c); x8 = {c, c[4:2]}; endfunction
+
+// ------------------------------------------------------------------ input side (clk_snes)
+// 4 lines x 512 half-dots, 15-bit colour, one block RAM
+reg  [14:0] lbuf [0:2047];
+reg         dot_d = 0, hde_d = 0, vde_d = 0, hs_d = 0;
+reg   [9:0] xin = 0;
+reg   [1:0] lin = 0;
+reg         sync_t = 0;
+reg  [19:0] fclk = 0;
+reg   [9:0] flines = 0;
+reg  [19:0] f_prev = 0;        // the frame that just ended: master clocks
+reg   [9:0] n_prev = 0;        //                            lines
+reg         fld_prev = 0, fld_cur = 0, v224_l = 0, ilace_l = 0;
+reg         first = 1;
+reg  [14:0] main_c = 0;
+reg  [14:0] pix_hold = 0;        // the colour shown now (main screen in low resolution), for 15 kHz
+always @(posedge clk_snes) begin
+	dot_d <= dotclk;
+	if (!dotclk || hires_in) pix_hold <= {r_in[7:3], g_in[7:3], b_in[7:3]};
+	hde_d <= hde_in;
+	vde_d <= vde_in;
+	hs_d  <= hs_in;
+	fclk  <= fclk + 1'd1;
+	if (hs_in & ~hs_d) flines <= flines + 1'd1;
+	if (hde_in & ~hde_d) begin xin <= 0; lin <= lin + 1'd1; end
+	else if ((dot_d ^ dotclk) && hde_in && xin != 10'd512) begin
+		// each dot is two halves: the main screen (DOTCLK low) then the sub
+		// screen, which is only a picture of its own in hires
+		if (!dotclk) main_c <= {r_in[7:3], g_in[7:3], b_in[7:3]};
+		lbuf[{lin, xin[8:0]}] <= (dotclk && !hires_in) ? main_c : {r_in[7:3], g_in[7:3], b_in[7:3]};
+		xin <= xin + 1'd1;
+	end
+	if (vde_in & ~vde_d) begin            // the first picture line comes next
+		lin <= 2'd3;                      // (so it is written to buffer line 0)
+		f_prev <= fclk; n_prev <= flines;
+		fld_prev <= fld_cur; fld_cur <= field_in;
+		v224_l <= v224_in; ilace_l <= interlace_in;
+		dbg_frame_clks <= fclk; dbg_snes_lines <= flines;
+		fclk <= 20'd1; flines <= 0;
+		if (!first) sync_t <= ~sync_t;
+		first <= 0;
+	end
+end
+
+// ------------------------------------------------------------------ output timing (clk_vid)
+reg        m720 = 0;
+reg  [1:0] m720_s = 0;
+wire [10:0] H_ACT = m720 ? 11'd1280 : 11'd720;
+wire [10:0] H_SS  = m720 ? 11'd1304 : 11'd736;
+wire [10:0] H_SE  = m720 ? 11'd1344 : 11'd798;
+wire [9:0]  V_ACT = m720 ? 10'd720  : 10'd480;
+wire [9:0]  V_SS  = m720 ? 10'd725  : 10'd489;
+wire [9:0]  V_SE  = m720 ? 10'd730  : 10'd495;
+localparam X0_480 = 11'd8;            // 480p: 704 pixels from x = 8
+
+reg [10:0] h = 0;
+reg  [9:0] v = 0;
+reg  [9:0] v_tot = 10'd786;
+reg  [9:0] v_brs = 10'd718;           // picture lines that may be a clock longer/shorter
+reg  [2:0] sync_s = 0;
+reg [10:0] m_out = 0;
+
+reg [10:0] h_base = 11'd1488;         // every blanking line
+reg [10:0] h_cnt  = 0;                // picture lines one clock off
+reg        h_neg  = 0;                // shorter (1) or longer (0)
+reg [10:0] h_len  = 11'd1488;
+reg [10:0] lacc   = 0;
+
+// per field: the last frame's master clocks and lines
+reg [19:0] tf [0:1];
+reg  [9:0] tn [0:1];
+reg  [1:0] tvalid = 0;
+reg [19:0] f_in_s = 0;
+reg  [9:0] n_in_s = 0;
+reg        fp_s = 0, fc_s = 0, v224_s = 0, il_s = 0;
+initial begin tf[0] = 0; tf[1] = 0; tn[0] = 0; tn[1] = 0; end
+
+// T = (F x NUM + carry) / DEN output clocks for the coming frame, then
+// T / v_tot; restoring divisions, one bit per clock
+reg  [5:0] dv_step = 0;
+reg  [1:0] dv_phase = 0;              // 0 idle, 1 F x NUM / DEN, 2 T / v_tot
+reg [27:0] dv_num = 0, dv_rem = 0;
+reg [27:0] dv_q = 0;
+reg [27:0] dv_den = 0;
+reg [10:0] carry = 0;                 // remainder of the first division, carried on
+wire [10:0] NUM = m720 ? 11'd36 : 11'd44;
+wire [10:0] DEN = m720 ? 11'd11 : 11'd35;
+wire [28:0] dv_try = {dv_rem[26:0], dv_num[27]} - {1'b0, dv_den};
+
+// output line 0 shows SNES picture line -top (top = 8 in 224-line mode, so
+// it sits in the middle of 240); the lock is when the first SNES picture
+// line starts.  That line is complete one SNES line later; output line 0
+// comes 2 output lines after that.
+wire [9:0] top    = v224_s ? 10'd8 : 10'd0;
+wire [9:0] k      = m720 ? 10'd3 : 10'd2;
+wire [10:0] lock_raw = {1'b0, v_tot} - {1'b0, k} + (m720 ? {1'b0, top} + {top, 1'b0} : {top, 1'b0}) - 11'd2;
+wire [9:0] lockv  = (lock_raw >= {1'b0, v_tot}) ? lock_raw - {1'b0, v_tot} : lock_raw[9:0];
+
+always @(posedge clk_vid) begin
+	m720_s   <= {m720_s[0], mode720};
+	m720     <= m720_s[1];
+	sync_s   <= {sync_s[1:0], sync_t};
+
+	// the divisions
+	case (dv_phase)
+		2'd1, 2'd2: begin
+			if (!dv_try[28]) begin dv_rem <= dv_try[27:0]; dv_q <= {dv_q[26:0], 1'b1}; end
+			else begin dv_rem <= {dv_rem[26:0], dv_num[27]}; dv_q <= {dv_q[26:0], 1'b0}; end
+			dv_num  <= {dv_num[26:0], 1'b0};
+			dv_step <= dv_step + 1'd1;
+			if (dv_step == 6'd27) begin
+				dv_step <= 0;
+				if (dv_phase == 2'd1) begin
+					// T known: now T / v_tot
+					carry   <= dv_try[28] ? {dv_rem[9:0], dv_num[27]} : dv_try[10:0];
+					dv_num  <= dv_try[28] ? {dv_q[26:0], 1'b0} : {dv_q[26:0], 1'b1};
+					dv_den  <= {18'd0, v_tot};
+					dv_rem  <= 0; dv_q <= 0;
+					dv_phase <= 2'd2;
+				end
+				else begin
+					dv_phase <= 0;
+					begin : apply
+						reg [10:0] q, r;
+						q = dv_try[28] ? {dv_q[9:0], 1'b0} : {dv_q[9:0], 1'b1};
+						r = dv_try[28] ? {dv_rem[9:0], dv_num[27]} : dv_try[10:0];
+						if (q < 11'd1300 && m720 || q < 11'd800 || q > 11'd1700) begin
+							h_base <= m720 ? 11'd1488 : 11'd858; h_cnt <= 0;   // no sensible frame
+						end
+						else if ({r, 1'b0} <= {1'b0, v_tot}) begin h_base <= q;      h_cnt <= r;          h_neg <= 0; end
+						else                                 begin h_base <= q + 1'd1; h_cnt <= v_tot - r; h_neg <= 1; end
+						lacc <= 0;
+					end
+				end
+			end
+		end
+		default: ;
+	endcase
+
+	if (h == h_len - 1'd1) begin : line_end
+		reg [9:0] nl;
+		nl = (v >= v_tot - 1'd1) ? 10'd0 : v + 1'd1;
+		h <= 0;
+		v <= nl;
+		// Bresenham over the picture lines of this lock-to-lock frame (all
+		// of 0 .. V_ACT-3, once each); the last two picture lines and the
+		// blanking lines keep h_base, which the HDMI transmitter learns
+		if (nl < v_brs && lacc + h_cnt >= {1'b0, v_brs}) begin
+			lacc  <= lacc + h_cnt - {1'b0, v_brs};
+			h_len <= h_neg ? h_base - 1'd1 : h_base + 1'd1;
+		end
+		else begin
+			if (nl < v_brs) lacc <= lacc + h_cnt;
+			h_len <= h_base;
+		end
+	end
+	else h <= h + 1'd1;
+	if (h == h_len - 1'd1) m_out <= m_out + 1'd1;
+
+	if (sync_s[2] ^ sync_s[1]) begin
+		// (the input side's frame values are stable until its next frame)
+		f_in_s <= f_prev; n_in_s <= n_prev;
+		fp_s <= fld_prev; fc_s <= fld_cur; v224_s <= v224_l; il_s <= ilace_l;
+		tf[fld_prev] <= f_prev; tn[fld_prev] <= n_prev;
+		tvalid[fld_prev] <= 1'b1;
+		dbg_lock_v <= v; dbg_out_lines <= m_out; m_out <= 0;
+		// normally v and h are already right here; only a change of frame
+		// length (or the start) moves them
+		v <= lockv;
+		if (h > 11'd7 || h < 11'd1) h <= 11'd4;
+		dv_phase <= 2'd3;                  // start the sums next clock
+	end
+	else if (dv_phase == 2'd3) begin
+		// the coming frame is of field fc_s: its last length, else the one
+		// just measured
+		begin : start
+			reg [19:0] f;
+			reg [9:0]  n;
+			f = tvalid[fc_s] ? tf[fc_s] : f_in_s;
+			n = tvalid[fc_s] ? tn[fc_s] : n_in_s;
+			if (m720) begin
+				v_tot <= (n > 10'd250 && n < 10'd330) ? n + {n, 1'b0} : 10'd786;
+				v_brs <= 10'd718;                 // V_ACT - 2
+			end
+			else begin
+				v_tot <= (n > 10'd290) ? 10'd625 : 10'd525;
+				v_brs <= 10'd478;
+			end
+			dv_num  <= {8'd0, f} * NUM + carry;
+			dv_den  <= {17'd0, DEN};
+			dv_rem  <= 0; dv_q <= 0; dv_step <= 0;
+		end
+		dv_phase <= 2'd1;
+	end
+end
+
+// the source line: 720p v/3, 480p v/2, minus top; the half-dot: 720p
+// (h - 128) / 2, 480p (h - 8) x 8/11
+reg  [9:0] vq = 0;
+reg  [1:0] vr = 0;
+reg  [9:0] v_prev = 0;
+reg        v_ok = 0;
+always @(posedge clk_vid) begin
+	v_prev <= v;
+	if (v != v_prev) begin
+		if (v == 10'd0) begin vq <= 0; vr <= 0; v_ok <= 1; end
+		else if (v == v_prev + 1'd1) begin
+			if (vr == k[1:0] - 1'd1) begin vr <= 0; vq <= vq + 1'd1; end else vr <= vr + 1'd1;
+		end
+		else v_ok <= 0;                   // the frame lock jumped: blank until line 0
+	end
+end
+wire [10:0] src_s = {1'b0, vq} - {1'b0, top};          // signed: < 0 above the picture
+wire        src_in = !src_s[10] && src_s[9:0] < (v224_s ? 10'd224 : 10'd239);
+wire  [1:0] src_line = src_s[1:0];
+
+// the half-dot: a step of 8/DEN per pixel from x = X0.  720p sharp 8/16
+// (2 pixels a half-dot, 1024 wide), 720p 4:3 8/14 (896 wide: 4:3 for the 672 lines of a 224-line picture), 480p 8/11 (704)
+reg         a43 = 0;
+always @(posedge clk_vid) a43 <= aspect43;
+wire [10:0] X0  = m720 ? (a43 ? 11'd192 : 11'd128) : X0_480;
+wire [10:0] XW  = m720 ? (a43 ? 11'd896 : 11'd1024) : 11'd704;
+wire  [4:0] DENX = m720 ? (a43 ? 5'd14 : 5'd16) : 5'd11;
+reg   [4:0] hx = 0;
+reg   [8:0] sx = 0;
+always @(posedge clk_vid) begin
+	if (h == X0 - 1'd1) begin hx <= 0; sx <= 0; end
+	else if (hx + 5'd8 >= DENX) begin hx <= hx + 5'd8 - DENX; sx <= sx + 1'd1; end
+	else hx <= hx + 5'd8;
+end
+wire        in_x   = (h >= X0) && (h < X0 + XW);
+wire  [8:0] sample = sx;
+
+reg  [14:0] pix15;
+reg         de0 = 0, hs0 = 0, vs0 = 0, odd0 = 0, pic0 = 0;
+always @(posedge clk_vid) begin
+	pix15 <= lbuf[{src_line, sample}];
+	de0  <= (h < H_ACT) && (v < V_ACT);
+	pic0 <= in_x && src_in && v_ok;
+	hs0  <= (h >= H_SS) && (h < H_SE);
+	// (CEA-861: the vsync edges coincide with an hsync's leading edge)
+	if (h == H_SS) vs0 <= (v >= V_SS) && (v < V_SE);
+	odd0 <= m720 ? (vr == 2'd2) : vr[0];
+end
+
+// 5 bits to 8, then scanlines on the last line of each group
+reg  [1:0] sl_p = 0;
+always @(posedge clk_vid) sl_p <= scanlines;
+function [7:0] dim(input [7:0] c, input [1:0] s);
+	case (s)
+		2'd1: dim = c - {2'b00, c[7:2]};
+		2'd2: dim = {1'b0, c[7:1]};
+		2'd3: dim = {2'b00, c[7:2]};
+		default: dim = c;
+	endcase
+endfunction
+
+reg  [23:0] rgb1;
+reg         de1 = 0, hs1 = 0, vs1 = 0;
+always @(posedge clk_vid) begin
+	rgb1 <= !(de0 && pic0) ? 24'd0 : odd0 ? {dim(x8(pix15[14:10]), sl_p), dim(x8(pix15[9:5]), sl_p), dim(x8(pix15[4:0]), sl_p)}
+	                            : {x8(pix15[14:10]), x8(pix15[9:5]), x8(pix15[4:0])};
+	de1 <= de0; hs1 <= hs0; vs1 <= vs0;
+end
+
+// ------------------------------------------------------------------ 15 kHz RGB
+// The SNES's own picture, sampled in clk_pix.  In RGB mode the menu goes on
+// this signal instead (HDMI keeps the 480p picture without it).
+reg  [14:0] p15_s = 0;
+reg  [2:0] c15_s = 0;          // {blank, hs, vs}
+reg  [23:0] rgb15 = 0;
+reg         de15 = 0, hs15 = 0, vs15 = 0, sel15 = 0, hs_q15 = 0;
+reg  [12:0] idle15 = 13'h1FFF;
+reg  [10:0] h15 = 0;
+reg   [8:0] v15 = 0;
+always @(posedge clk_pix) begin
+	sel15 <= rgb15k;
+	p15_s <= pix_hold;
+	c15_s <= {~(hde_in & vde_in), hs_in, vs_in};
+	// black outside the picture: a TV takes its black level from the back
+	// porch, so colour there darkens everything
+	// no SNES picture (no game loaded yet): a 15 kHz frame of our own, so
+	// the menu is still there
+	hs_q15 <= c15_s[1];
+	if (c15_s[1] & ~hs_q15) idle15 <= 0;
+	else if (idle15 != 13'h1FFF) idle15 <= idle15 + 1'd1;
+	if (h15 == 11'd1715) begin h15 <= 0; v15 <= (v15 == 9'd261) ? 9'd0 : v15 + 1'd1; end
+	else h15 <= h15 + 1'd1;
+	if (idle15 == 13'h1FFF) begin
+		rgb15 <= 24'd0;
+		de15  <= (h15 >= 11'd330) && (h15 < 11'd1690) && (v15 >= 9'd20) && (v15 < 9'd260);
+		hs15  <= h15 < 11'd127;
+		vs15  <= v15 < 9'd3;
+	end
+	else begin
+		rgb15 <= c15_s[2] ? 24'd0 : {x8(p15_s[14:10]), x8(p15_s[9:5]), x8(p15_s[4:0])};
+		de15  <= ~c15_s[2];
+		hs15  <= c15_s[1];
+		vs15  <= c15_s[0];
+	end
+end
+
+// the menu's input: the HDMI/VGA picture, or the 15 kHz one in RGB mode
+reg  [23:0] rgb_o = 0;
+reg         de_o = 0, hs_o = 0, vs_o = 0;
+always @(posedge clk_vid) begin
+	rgb_o <= sel15 ? rgb15 : rgb1;
+	de_o  <= sel15 ? de15  : de1;
+	hs_o  <= sel15 ? hs15  : hs1;
+	vs_o  <= sel15 ? vs15  : vs1;
+end
+
+// ------------------------------------------------------------------ OSD
+wire [23:0] rgb2;
+wire        de2, hs2, vs2;
+osd osd
+(
+	.clk_sys   (clk_sys),
+	.io_osd    (io_osd),
+	.io_strobe (io_strobe),
+	.io_din    (io_din),
+	.clk_video (clk_vid),
+	.din       (rgb_o),
+	.de_in     (de_o),
+	.vs_in     (vs_o),
+	.hs_in     (hs_o),
+	.dout      (rgb2),
+	.de_out    (de2),
+	.vs_out    (vs2),
+	.hs_out    (hs2),
+	.osd_status()
+);
+
+// VGA: the same 480p signal, syncs negative; or 15 kHz RGB with composite
+// sync on the hsync pin (vsync pin high), as the Next does in RGB mode.  In
+// 720p mode the VGA connector is off (the Next's VGA DAC path is made for
+// clocks around 27 MHz); its pins are clocked by the 480p clock.
+always @(posedge clk_vid) begin
+	{vga_r, vga_g, vga_b} <= (de2 && !m720) ? rgb2 : 24'd0;
+	vga_hs <= m720 ? 1'b1 : sel15 ? ~(hs2 ^ vs2) : ~hs2;
+	vga_vs <= m720 ? 1'b1 : sel15 ? 1'b1 : ~vs2;
+end
+
+// ------------------------------------------------------------------ audio into clk_vid
+reg        smp_t = 0;
+reg [31:0] smp;
+always @(posedge clk_sys) if (pcm_ce) begin smp <= {pcm_l, pcm_r}; smp_t <= ~smp_t; end
+
+reg  [2:0] smp_s = 0;
+reg [31:0] smp_pix;
+always @(posedge clk_vid) begin
+	smp_s <= {smp_s[1:0], smp_t};
+	if (smp_s[2] ^ smp_s[1]) smp_pix <= smp;
+end
+
+// 48 kHz from 27.143 MHz: add 16, wrap at 9048 (47998.0 Hz); from 70.661 MHz
+// (720p): wrap at 23554 (47999.4 Hz)
+reg [14:0] acc = 0;
+reg        audio_ce = 0;
+wire [14:0] acc_wrap = m720 ? 15'd23554 : 15'd9048;
+always @(posedge clk_vid) begin
+	audio_ce <= 0;
+	if (acc >= acc_wrap - 15'd16) begin acc <= acc + 15'd16 - acc_wrap; audio_ce <= 1; end
+	else acc <= acc + 15'd16;
+end
+
+// ------------------------------------------------------------------ TMDS
+reg [3:0] rst_pix = 4'hF;
+reg       m720_q = 0;
+always @(posedge clk_vid or posedge rst)
+	if (rst) begin rst_pix <= 4'hF; m720_q <= 0; end
+	else begin
+		m720_q <= m720;
+		// a change of mode resets the transmitter and the serialisers too
+		rst_pix <= (m720_q != m720) ? 4'hF : {rst_pix[2:0], 1'b0};
+	end
+
+// HDMI: the 480p picture with the menu; in 15 kHz RGB mode the menu is on the
+// RGB picture, so HDMI keeps the 480p picture without it
+reg [23:0] h_rgb = 0;
+reg        h_de = 0, h_hs = 0, h_vs = 0;
+always @(posedge clk_vid) begin
+	h_rgb <= sel15 ? (de1 ? rgb1 : 24'd0) : (de2 ? rgb2 : 24'd0);
+	h_de  <= sel15 ? de1 : de2;
+	// (wire level: 480p syncs negative, 720p positive)
+	h_hs  <= sel15 ? ~hs1 : m720 ? hs2 : ~hs2;
+	h_vs  <= sel15 ? ~vs1 : m720 ? vs2 : ~vs2;
+end
+
+wire [9:0] tmds0, tmds1, tmds2;
+// (VIDEO_RATE sizes the audio clock counter: the faster of the two)
+hdmi_tx #(.VIDEO_RATE(70.67E6), .VIDEO_RATE_HZ(70661157), .AUDIO_RATE(48000), .VIC(2)) tx
+(
+	.clk     (clk_vid),
+	.vic     (m720 ? 7'd4 : 7'd2),
+	.reset   (rst_pix[3]),
+	.rgb_in  (h_rgb),
+	.de_in   (h_de),
+	.hs_in   (h_hs),
+	.vs_in   (h_vs),
+	.audio_ce(audio_ce),
+	.audio_l (smp_pix[31:16]),
+	.audio_r (smp_pix[15:0]),
+	.dvi_mode(dvi_mode),
+	.tmds0   (tmds0),
+	.tmds1   (tmds1),
+	.tmds2   (tmds2)
+);
+
+// serialisers: OSERDESE2 10:1 (master + slave) per channel, CLK = 5 x the
+// pixel clock, DDR; CLKDIV = the pixel clock.  (Both are switched together
+// between 480p and 720p, and the reset above realigns them.)
+`ifndef SIM
+wire [9:0] word [0:3];
+assign word[0] = tmds0;
+assign word[1] = tmds1;
+assign word[2] = tmds2;
+assign word[3] = 10'b0000011111;
+
+genvar i;
+generate for (i = 0; i < 4; i = i + 1) begin : ser
+	wire q, s1, s2;
+	OSERDESE2 #(.DATA_RATE_OQ("DDR"), .DATA_RATE_TQ("SDR"), .DATA_WIDTH(10), .SERDES_MODE("MASTER"),
+	            .TRISTATE_WIDTH(1), .INIT_OQ(1'b0), .SRVAL_OQ(1'b0)) master
+	(
+		.OQ(q), .OFB(), .TQ(), .TFB(), .SHIFTOUT1(), .SHIFTOUT2(), .TBYTEOUT(),
+		.CLK(clk_x5), .CLKDIV(clk_vid), .OCE(1'b1), .RST(rst_pix[3]),
+		.D1(word[i][0]), .D2(word[i][1]), .D3(word[i][2]), .D4(word[i][3]),
+		.D5(word[i][4]), .D6(word[i][5]), .D7(word[i][6]), .D8(word[i][7]),
+		.SHIFTIN1(s1), .SHIFTIN2(s2),
+		.T1(1'b0), .T2(1'b0), .T3(1'b0), .T4(1'b0), .TCE(1'b0), .TBYTEIN(1'b0)
+	);
+	OSERDESE2 #(.DATA_RATE_OQ("DDR"), .DATA_RATE_TQ("SDR"), .DATA_WIDTH(10), .SERDES_MODE("SLAVE"),
+	            .TRISTATE_WIDTH(1), .INIT_OQ(1'b0), .SRVAL_OQ(1'b0)) slave
+	(
+		.OQ(), .OFB(), .TQ(), .TFB(), .SHIFTOUT1(s1), .SHIFTOUT2(s2), .TBYTEOUT(),
+		.CLK(clk_x5), .CLKDIV(clk_vid), .OCE(1'b1), .RST(rst_pix[3]),
+		.D1(1'b0), .D2(1'b0), .D3(word[i][8]), .D4(word[i][9]),
+		.D5(1'b0), .D6(1'b0), .D7(1'b0), .D8(1'b0),
+		.SHIFTIN1(1'b0), .SHIFTIN2(1'b0),
+		.T1(1'b0), .T2(1'b0), .T3(1'b0), .T4(1'b0), .TCE(1'b0), .TBYTEIN(1'b0)
+	);
+	OBUFDS #(.IOSTANDARD("TMDS_33")) obuf (.I(q), .O(tmds_p[i]), .OB(tmds_n[i]));
+end endgenerate
+`else
+assign tmds_p = 4'd0;
+assign tmds_n = 4'hF;
+`endif
+
+endmodule

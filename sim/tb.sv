@@ -1,0 +1,117 @@
+// SNESNext Verilator testbench top: the core, the video block and a
+// 2M x 16 asynchronous SRAM.  Clocks, SD card and capture are in main.cpp.
+module tb
+(
+	input         clk_sys,
+	input         clk_snes,
+	input         clk_pix,
+	input         clk_vid,      // = clk_pix in 480p; the 720p clock when hdmi720
+	input         reset,
+
+	output        sd_cs_n,
+	output        sd_cs1_n,
+	output        sd_sclk,
+	output        sd_mosi,
+	input         sd_miso,
+	output        uart_tx,
+
+	input   [5:0] joy_pins,
+	input   [6:0] keyb_col_n,
+
+	output  [7:0] vga_r, vga_g, vga_b,
+	output        vga_hs, vga_vs,
+	output        pcm_ce,
+	output [15:0] pcm_l,
+	output [31:0] core_cfg,
+	output  [9:0] tmds0, tmds1, tmds2,
+	output        de_tx,
+	output [23:0] rgb_tx,
+	output        hdmi720,
+	output [41:0] dbg_tx
+);
+assign tmds0 = video.tmds0;
+assign tmds1 = video.tmds1;
+assign tmds2 = video.tmds2;
+assign de_tx = video.h_de;
+assign rgb_tx = video.h_rgb;
+assign hdmi720 = video_cfg[14] & ~misc[1];
+assign dbg_tx = {video.tx.act_h, video.tx.frame_h, video.tx.line_len, video.tx.act_w};
+
+wire [20:0] sram_a;
+wire [15:0] sram_dout, sram_din;
+wire        sram_dout_en, sram_ce_n, sram_oe_n, sram_we_n, sram_ub_n, sram_lb_n;
+reg  [15:0] mem [0:2097151];
+assign sram_din = (~sram_ce_n & ~sram_oe_n) ? mem[sram_a] : 16'hFFFF;
+reg we_d = 1;
+always @(posedge clk_sys) begin
+	we_d <= sram_we_n;
+	if (~we_d & sram_we_n & ~sram_ce_n & sram_dout_en) begin
+		if (~sram_ub_n) mem[sram_a][15:8] <= sram_dout[15:8];
+		if (~sram_lb_n) mem[sram_a][7:0]  <= sram_dout[7:0];
+	end
+end
+
+wire  [7:0] vr, vg, vb;
+wire        vdot, vhde, vvde, vhs_t, vvs_t, vfield, vilace, vv224, vhires, io_osd, io_strobe;
+wire [15:0] io_din, video_cfg, pcm_r;
+wire  [9:0] dbg_snes_lines, dbg_lock_v;
+wire [19:0] dbg_frame_clks;
+wire [10:0] dbg_out_lines;
+wire  [7:0] misc, keyb_row_n;
+
+snesnext_core #(.FW_HEX("fw.hex")) core
+(
+	.clk_sys(clk_sys), .clk_snes(clk_snes), .reset(reset),
+	.sram_a(sram_a), .sram_dout(sram_dout), .sram_dout_en(sram_dout_en), .sram_din(sram_din),
+	.sram_ce_n(sram_ce_n), .sram_oe_n(sram_oe_n), .sram_we_n(sram_we_n), .sram_ub_n(sram_ub_n), .sram_lb_n(sram_lb_n),
+	.sd_cs_n(sd_cs_n), .sd_cs1_n(sd_cs1_n), .sd_sclk(sd_sclk), .sd_mosi(sd_mosi), .sd_miso(sd_miso),
+	.ps2_clk_in(2'b11), .ps2_dat_in(2'b11), .ps2_clk_low(), .ps2_dat_low(),
+	.keyb_row_n(keyb_row_n), .keyb_col_n(keyb_col_n),
+	.joy_pins(joy_pins), .joy_sel(), .buttons_n(3'b111), .uart_tx(uart_tx),
+	.vid_r(vr), .vid_g(vg), .vid_b(vb), .vid_dotclk(vdot), .vid_hde(vhde), .vid_vde(vvde), .vid_hs(vhs_t), .vid_vs(vvs_t),
+	.vid_field(vfield), .vid_interlace(vilace), .vid_v224(vv224), .vid_hires(vhires),
+	.io_osd(io_osd), .io_strobe(io_strobe), .io_din(io_din),
+	.audio_l(), .audio_r(), .pcm_l(pcm_l), .pcm_r(pcm_r), .pcm_ce(pcm_ce),
+	.pal(), .misc(misc), .video_cfg(video_cfg),
+	.vid_dbg1({2'd0, dbg_snes_lines, dbg_frame_clks}), .vid_dbg2({11'd0, dbg_lock_v, dbg_out_lines})
+);
+assign core_cfg = core.core_cfg;
+
+reg [7:0] misc_d = 0;
+always @(posedge clk_sys) begin misc_d <= misc; if (misc != misc_d) $display("[tb] misc %02x", misc); end
+
+// every ~100 ms: console SRAM reads/writes
+integer tr_n = 0, tr_rom = 0, tr_wr = 0, tr_wrd = 0;
+always @(posedge clk_sys) begin
+	if (core.st == 1 && core.who == 0) tr_rom <= tr_rom + 1;
+	if (core.st == 1 && core.who == 1) tr_wrd <= tr_wrd + 1;
+	if (core.st == 3 && core.who != 3) tr_wr <= tr_wr + 1;
+	tr_n <= tr_n + 1;
+	if (tr_n == 4318200) begin
+		$display("[tb] snes: rom rd %0d, wram rd %0d, ram wr %0d; lines %0d, clocks %0d", tr_rom, tr_wrd, tr_wr, dbg_snes_lines, dbg_frame_clks);
+		tr_n <= 0; tr_rom <= 0; tr_wr <= 0; tr_wrd <= 0;
+	end
+end
+
+// frame locks: where the output counters were, and the frame's length
+integer lk = 0;
+always @(posedge clk_vid) if (video.sync_s[2] ^ video.sync_s[1]) begin
+	lk <= lk + 1;
+	if (lk < 40) $display("[tx] line_len %0d act_w %0d act_h %0d frame_h %0d cy %0d npk %0d", video.tx.line_len, video.tx.act_w, video.tx.act_h, video.tx.frame_h, video.tx.cy, video.tx.num_packets);
+	if (lk < 40) $display("[lock] v %0d h %0d (lockv %0d) out lines %0d; snes frame %0d clocks %0d lines field %0d; h_base %0d cnt %0d neg %0d v_tot %0d",
+		video.v, video.h, video.lockv, video.m_out, video.f_prev, video.n_prev, video.fld_prev, video.h_base, video.h_cnt, video.h_neg, video.v_tot);
+end
+
+video_snes video
+(
+	.clk_snes(clk_snes), .r_in(vr), .g_in(vg), .b_in(vb), .dotclk(vdot), .hde_in(vhde), .vde_in(vvde), .hs_in(vhs_t), .vs_in(vvs_t),
+	.field_in(vfield), .interlace_in(vilace), .v224_in(vv224), .hires_in(vhires & ~video_cfg[2]), .aspect43(video_cfg[3]), .rgb15k(misc[1]),
+	.clk_sys(clk_sys), .pcm_l(pcm_l), .pcm_r(pcm_r), .pcm_ce(pcm_ce),
+	.scanlines(video_cfg[1:0]), .dvi_mode(misc[2]), .mode720(video_cfg[14] & ~misc[1]),
+	.io_osd(io_osd), .io_strobe(io_strobe), .io_din(io_din),
+	.clk_pix(clk_pix), .clk_vid(clk_vid), .clk_x5(1'b0), .rst(reset),
+	.vga_r(vga_r), .vga_g(vga_g), .vga_b(vga_b), .vga_hs(vga_hs), .vga_vs(vga_vs),
+	.tmds_p(), .tmds_n(),
+	.dbg_snes_lines(dbg_snes_lines), .dbg_frame_clks(dbg_frame_clks), .dbg_lock_v(dbg_lock_v), .dbg_out_lines(dbg_out_lines)
+);
+endmodule

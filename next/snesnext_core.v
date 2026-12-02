@@ -1,0 +1,702 @@
+// SNESNext core: MiSTer's SNES (srg320) with the Next's I/O.
+//
+//   SNES          the console (5A22 CPU, PPUs, SPC700 + DSP), MiSTer VHDL
+//   DSP_LHRomMap  the cartridge: LoROM / HiROM / ExHiROM (+ DSP-1..4,
+//                 OBC1, S-RTC when built with USE_DSPN)
+//   host_soc      PicoRV32 control CPU: SD card, menu, loads ROMs into SRAM
+//   SRAM          ROM, work RAM and cartridge save RAM
+//   block RAM     64 KB video RAM, 64 KB sound RAM
+//
+// Clocks: clk_snes is the master clock (21.591 MHz); clk_sys (twice it,
+// from the same MMCM output edges) runs the control CPU, the SRAM and the
+// joystick scan.
+//
+// core_cfg (control CPU register 0x1C):
+//   [7:0]   ROM type (MiSTer's map_ctrl: [3:0] map, [7:4] chip)
+//   [11:8]  ROM size: mask = 1 KB << n            [15:12] save RAM size (0 none)
+//   [16] run (0 holds the console in reset)       [17] clear memories while held
+//   [18] PAL timing                               [19] pads off (menu open)
+//   [20] swap the joystick ports                  [21] Mega Drive pad scan
+//   [22] colour blend (hires)                     [23] ROM size not a power of two:
+//   [27:24] the part beyond the highest power of two, as a mask (1 KB << n) - 1
+//   [28] restart the DSP-n ROM loader (then 8192 bytes to register 0x27:
+//        2048 x 3 program, 1024 x 2 data, little-endian, as dsp1b.rom)
+// joy_mask (register 0x19) = keyboard pad, MiSTer order:
+//   [0] R [1] L [2] D [3] U [4] A [5] B [6] X [7] Y [8] L [9] R [10] Select [11] Start
+//
+// SRAM (4 MB, byte addresses):
+//   0x000000  ROM (up to 3.75 MB)
+//   0x3C0000  cartridge save RAM (up to 128 KB)
+//   0x3E0000  work RAM (128 KB)
+//
+// GPL-3.0
+
+module snesnext_core #(
+	parameter FW_HEX = "fw.hex"
+)(
+	input         clk_sys,       // 43.182 MHz
+	input         clk_snes,      // 21.591 MHz, clk_sys / 2, edges aligned
+	input         reset,
+
+	// SRAM
+	output reg [20:0] sram_a = 0,
+	output reg [15:0] sram_dout = 0,
+	output reg    sram_dout_en = 0,
+	input  [15:0] sram_din,
+	output        sram_ce_n,
+	output reg    sram_oe_n = 1,
+	output reg    sram_we_n = 1,
+	output reg    sram_ub_n = 0,
+	output reg    sram_lb_n = 0,
+
+	// SD card
+	output        sd_cs_n,
+	output        sd_cs1_n,
+	output        sd_sclk,
+	output        sd_mosi,
+	input         sd_miso,
+
+	// PS/2
+	input   [1:0] ps2_clk_in,
+	input   [1:0] ps2_dat_in,
+	output  [1:0] ps2_clk_low,
+	output  [1:0] ps2_dat_low,
+
+	// Next keyboard, joysticks, buttons
+	output  [7:0] keyb_row_n,
+	input   [6:0] keyb_col_n,
+	input   [5:0] joy_pins,
+	output        joy_sel,
+	input   [2:0] buttons_n,
+	output        uart_tx,
+
+	// video (to video_snes, clk_snes)
+	output  [7:0] vid_r, vid_g, vid_b,
+	output        vid_dotclk,
+	output        vid_hde, vid_vde,
+	output        vid_hs, vid_vs,
+	output        vid_field, vid_interlace, vid_v224,
+	output        vid_hires,     // the line's half-dots are pixels (hires, or pseudo-hires without blend)
+	output        io_osd,
+	output        io_strobe,
+	output [15:0] io_din,
+
+	// audio
+	output        audio_l,
+	output        audio_r,
+	output [15:0] pcm_l,
+	output [15:0] pcm_r,
+	output reg    pcm_ce = 0,
+
+	output        pal,
+	output  [7:0] misc,
+	output [15:0] video_cfg,
+	input  [31:0] vid_dbg1,
+	input  [31:0] vid_dbg2
+);
+
+assign sram_ce_n = 1'b0;
+
+// ------------------------------------------------------------------ control CPU
+wire [55:0] keyb_matrix;
+wire  [5:0] joy_l, joy_r;
+wire  [5:0] ext_l, ext_r;
+wire [31:0] core_cfg;
+wire [21:0] kpad;
+wire        tst_req_t, tst_we;
+reg         tst_ack_t = 0;
+wire [23:1] tst_addr;
+wire [15:0] tst_wdata;
+reg  [15:0] tst_rdata = 0;
+wire        soc_uart_tx, joy_p7;
+wire  [7:0] post_code;
+wire        brm_dirty_clr;
+wire        hbrm_we;
+wire  [7:0] hbrm_wd;
+reg         bsram_dirty = 0;
+
+reg [2:0] btn_s1 = 0, btn_s2 = 0;
+always @(posedge clk_sys) begin btn_s1 <= ~buttons_n; btn_s2 <= btn_s1; end
+
+wire soc_sd_cs_n, soc_sd_card;
+assign sd_cs_n  = soc_sd_cs_n |  soc_sd_card;
+assign sd_cs1_n = soc_sd_cs_n | ~soc_sd_card;
+
+localparam FW_WORDS = 10240;    // 40 KB, 10 block RAMs (fw_a.hex ... fw_j.hex)
+host_soc #(
+	.FW_HEX   (FW_HEX),
+	.RAM_WORDS(FW_WORDS),
+	.MS_DIV   (43181),
+	.UART_DIV (375),
+	.STACK    (FW_WORDS * 4)
+) soc (
+	.clk          (clk_sys),
+	.reset        (reset),
+	.io_uio       (),
+	.io_fpga      (),
+	.io_osd       (io_osd),
+	.io_strobe    (io_strobe),
+	.io_din       (io_din),
+	.io_dout      (16'd0),
+	.io_wait      (1'b0),
+	.kbd_mouse_data(), .kbd_mouse_type(), .kbd_mouse_level(), .mouse_buttons(),
+	.sd_cs_n      (soc_sd_cs_n),
+	.sd_card      (soc_sd_card),
+	.sd_sclk      (sd_sclk),
+	.sd_mosi      (sd_mosi),
+	.sd_miso      (sd_miso),
+	.ps2_clk_in   (ps2_clk_in),
+	.ps2_dat_in   (ps2_dat_in),
+	.ps2_clk_low  (ps2_clk_low),
+	.ps2_dat_low  (ps2_dat_low),
+	.keyb_matrix  (keyb_matrix),
+	.joy_l        (joy_l),
+	.joy_r        (joy_r),
+	.buttons      (btn_s2),
+	.uart_tx      (soc_uart_tx),
+	.fdd_led      (1'b0),
+	.aga_build    (1'b0),
+	.post_code    (post_code),
+	.trap         (),
+	.misc         (misc),
+	.tst_req_t    (tst_req_t),
+	.tst_ack_t    (tst_ack_t),
+	.tst_addr     (tst_addr),
+	.tst_fast     (),
+	.tst_we       (tst_we),
+	.tst_wdata    (tst_wdata),
+	.tst_rdata    (tst_rdata),
+	.ak_cs(), .ak_wr(), .ak_rd(), .ak_din(), .ak_dout(16'd0), .ak_status(7'd0),
+	.cdda_wr(), .cdda_din(), .cdda_flush(),
+	.joy_raw      ({ext_r[4:0], joy_r, ext_l[4:0], joy_l}),
+	.joy_mask     (kpad),
+	.video_cfg    (video_cfg),
+	.core_cfg     (core_cfg),
+	.core_status  (vid_dbg1),
+	.core_status2 (vid_dbg2),
+	.cd_dat_wr    (), .cd_dat(), .cd_stat_wr(), .cd_stat(),
+	.cd_comm      (96'd0),
+	.cd_comm_send (1'b0),
+	.cd_dout      (80'd0),
+	.cd_dout_send (1'b0),
+	.cd_dat_req   (1'b0),
+	.cd_reset     (1'b0),
+	.brm_a        (),
+	.brm_we       (hbrm_we),
+	.brm_wd       (hbrm_wd),
+	.brm_q        (8'd0),
+	.brm_dirty    (bsram_dirty),
+	.brm_dirty_clr(brm_dirty_clr)
+);
+
+next_keyb keyb (.clk(clk_sys), .row_n(keyb_row_n), .col_n(keyb_col_n), .matrix(keyb_matrix));
+
+wire md_en = core_cfg[21];
+next_joystick #(.SLOT(86364), .STEP(516), .MID(457)) joy
+(
+	.clk  (clk_sys),
+	.p1(joy_pins[0]), .p2(joy_pins[1]), .p3(joy_pins[2]), .p4(joy_pins[3]), .p6(joy_pins[4]), .p9(joy_pins[5]),
+	.md_en(md_en),
+	.sel  (joy_sel),
+	.p7   (joy_p7),
+	.joy_l(joy_l),
+	.joy_r(joy_r),
+	.ext_l(ext_l),
+	.ext_r(ext_r)
+);
+assign uart_tx = md_en ? joy_p7 : soc_uart_tx;
+
+// ------------------------------------------------------------------ settings into clk_snes
+reg [31:0] cfg_s = 0, cfg_m = 0;
+always @(posedge clk_snes) begin cfg_s <= core_cfg; cfg_m <= cfg_s; end
+wire  [7:0] rom_type = cfg_m[7:0];
+wire  [3:0] rom_size = cfg_m[11:8];
+wire  [3:0] ram_size = cfg_m[15:12];
+wire        run      = cfg_m[16];
+wire        cold     = cfg_m[17];
+assign      pal      = cfg_m[18];
+wire        blend    = cfg_m[22];
+wire [23:0] rom_mask = (24'd1024 << rom_size) - 1'd1;
+wire [23:0] ram_mask = ram_size ? (24'd1024 << ram_size) - 1'd1 : 24'd0;
+
+reg  [3:0] run_s = 0;
+always @(posedge clk_snes) run_s <= {run_s[2:0], run & ~reset};
+wire       rst_n = run_s[3];
+
+// memory clear while the console is held with [17]: sound RAM (MiSTer's
+// pattern 0), video RAM (0); the work RAM is filled by the control CPU
+reg  [16:0] fill_a = 0;
+reg         filling = 0;
+always @(posedge clk_snes) begin
+	if (!rst_n && cold) begin
+		filling <= ~&fill_a;
+		fill_a  <= &fill_a ? fill_a : fill_a + 1'd1;
+	end
+	else begin
+		filling <= 0;
+		fill_a  <= 0;
+	end
+end
+wire [7:0] aram_fill = (fill_a[8] ^ fill_a[2]) ? 8'h66 : 8'h99;
+
+// ------------------------------------------------------------------ console
+wire [23:0] CA;
+wire        CPURD_N, CPUWR_N;
+wire  [7:0] DO;
+wire  [7:0] DI;
+wire        RAMSEL_N, ROMSEL_N;
+wire  [7:0] PA;
+wire        PARD_N, PAWR_N;
+wire        SYSCLKF_CE, SYSCLKR_CE, REFRESH;
+wire        IRQ_N;
+
+wire [16:0] WRAM_ADDR;
+wire  [7:0] WRAM_D;
+reg   [7:0] WRAM_Q = 8'hFF;
+wire        WRAM_CE_N, WRAM_OE_N, WRAM_WE_N;
+
+wire [15:0] VRAM1_ADDR, VRAM2_ADDR;
+wire  [7:0] VRAM1_D, VRAM2_D;
+wire        VRAM1_WE_N, VRAM2_WE_N, VRAM_OE_N;
+wire  [7:0] VRAM1_Q, VRAM2_Q;
+
+wire [15:0] ARAM_ADDR;
+wire  [7:0] ARAM_D;
+wire  [7:0] ARAM_Q;
+wire        ARAM_CE_N, ARAM_OE_N, ARAM_WE_N;
+
+wire [23:0] ROM_ADDR;
+reg   [7:0] ROM_QB = 8'hFF;
+wire        ROM_CE_N, ROM_OE_N, ROM_WORD;
+wire [19:0] BSRAM_ADDR;
+wire  [7:0] BSRAM_D;
+reg   [7:0] BSRAM_Q = 8'hFF;
+wire        BSRAM_CE_N, BSRAM_OE_N, BSRAM_WE_N;
+
+wire  [1:0] JOY1_DI, JOY2_DI;
+wire        JOY_STRB, JOY1_CLK, JOY2_CLK, JOY1_P6, JOY2_P6;
+wire [15:0] AUDIO_L, AUDIO_R;
+wire [23:0] RGB;
+
+SNES snes
+(
+	.MCLK        (clk_snes),
+	.DSPCLK      (clk_snes),
+	.RST_N       (rst_n),
+	.ENABLE      (1'b1),
+	.PAL         (pal),
+	.BLEND       (blend),
+
+	.CA          (CA),
+	.CPURD_N     (CPURD_N),
+	.CPUWR_N     (CPUWR_N),
+	.PA          (PA),
+	.PARD_N      (PARD_N),
+	.PAWR_N      (PAWR_N),
+	.DI          (DI),
+	.DO          (DO),
+	.RAMSEL_N    (RAMSEL_N),
+	.ROMSEL_N    (ROMSEL_N),
+	.SYSCLKF_CE  (SYSCLKF_CE),
+	.SYSCLKR_CE  (SYSCLKR_CE),
+	.REFRESH     (REFRESH),
+	.IRQ_N       (IRQ_N),
+
+	.WSRAM_ADDR  (WRAM_ADDR),
+	.WSRAM_D     (WRAM_D),
+	.WSRAM_Q     (WRAM_Q),
+	.WSRAM_CE_N  (WRAM_CE_N),
+	.WSRAM_OE_N  (WRAM_OE_N),
+	.WSRAM_WE_N  (WRAM_WE_N),
+
+	.VRAM_ADDRA  (VRAM1_ADDR),
+	.VRAM_ADDRB  (VRAM2_ADDR),
+	.VRAM_DAI    (VRAM1_Q),
+	.VRAM_DBI    (VRAM2_Q),
+	.VRAM_DAO    (VRAM1_D),
+	.VRAM_DBO    (VRAM2_D),
+	.VRAM_WRA_N  (VRAM1_WE_N),
+	.VRAM_WRB_N  (VRAM2_WE_N),
+	.VRAM_RD_N   (VRAM_OE_N),
+
+	.ARAM_ADDR   (ARAM_ADDR),
+	.ARAM_D      (ARAM_D),
+	.ARAM_Q      (ARAM_Q),
+	.ARAM_CE_N   (ARAM_CE_N),
+	.ARAM_OE_N   (ARAM_OE_N),
+	.ARAM_WE_N   (ARAM_WE_N),
+
+	.HIGH_RES    (vid_hires),
+	.FIELD_OUT   (vid_field),
+	.INTERLACE   (vid_interlace),
+	.V224_MODE   (vid_v224),
+	.DOTCLK      (vid_dotclk),
+	.RGB_OUT     (RGB),
+	.HDE         (vid_hde),
+	.VDE         (vid_vde),
+	.HSYNC       (vid_hs),
+	.VSYNC       (vid_vs),
+	.HVCNT_ATZERO(),
+
+	.JOY1_DI     (JOY1_DI),
+	.JOY2_DI     (JOY2_DI),
+	.JOY_STRB    (JOY_STRB),
+	.JOY1_CLK    (JOY1_CLK),
+	.JOY2_CLK    (JOY2_CLK),
+	.JOY1_P6     (JOY1_P6),
+	.JOY2_P6     (JOY2_P6),
+	.JOY2_P6_in  (JOY2_P6),
+	.SNI_JOY     (),
+
+	.LRCK(), .BCK(), .SDAT(),
+
+	.GG_EN       (1'b0),
+	.GG_CODE     (129'd0),
+	.GG_RESET    (1'b0),
+	.GG_AVAILABLE(),
+
+	.SPC_MODE    (1'b0),
+	.IO_ADDR     (17'd0),
+	.IO_DAT      (16'd0),
+	.IO_WR       (1'b0),
+
+	.SS_ADDR     (9'd0),
+	.SS_BUSY     (1'b0),
+	.SS_REGS_SEL (1'b0),
+	.SS_SMP_SEL  (1'b0),
+	.SS_WR       (1'b0),
+	.SS_DI       (8'd0),
+	.SS_SPC_DO   (),
+	.SS_PPU_DO   (),
+
+	.TURBO       (1'b0),
+	.DSP_FREQ    (1'b0),
+	.DBG_BG_EN   (5'b11111),
+	.DBG_CPU_EN  (1'b1),
+
+	.AUDIO_L     (AUDIO_L),
+	.AUDIO_R     (AUDIO_R)
+);
+// (RGB_OUT is {B, G, R})
+assign vid_r = RGB[7:0];
+assign vid_g = RGB[15:8];
+assign vid_b = RGB[23:16];
+
+// ------------------------------------------------------------------ DSP-n ROM loader (clk_sys)
+reg  [10:0] ld_a = 0, ld_n = 0;
+reg  [23:0] ld_d = 0;
+reg  [15:0] ld_sh = 0;
+reg   [1:0] ld_ph = 0;
+reg         ld_data = 0, ld_pwe = 0, ld_dwe = 0, ld_done = 0;
+always @(posedge clk_sys) begin
+	ld_pwe <= 0; ld_dwe <= 0;
+	if (core_cfg[28]) begin ld_n <= 0; ld_ph <= 0; ld_data <= 0; ld_done <= 0; end
+	else if (hbrm_we && !ld_done) begin
+		ld_sh <= {hbrm_wd, ld_sh[15:8]};
+		if (ld_ph == (ld_data ? 2'd1 : 2'd2)) begin
+			ld_ph <= 0;
+			ld_a  <= ld_n;
+			ld_d  <= ld_data ? {8'd0, hbrm_wd, ld_sh[15:8]} : {hbrm_wd, ld_sh};
+			ld_pwe <= ~ld_data; ld_dwe <= ld_data;
+			ld_n  <= ld_n + 1'd1;
+			if (!ld_data && ld_n == 11'd2047) begin ld_data <= 1; ld_n <= 0; end
+			if (ld_data && ld_n == 11'd1023) ld_done <= 1;
+		end
+		else ld_ph <= ld_ph + 1'd1;
+	end
+end
+
+`ifdef SIM
+DSP_LHRomMap cart          // the simulation's copy is GHDL output with USE_DSPn fixed
+`elsif USE_DSPN
+DSP_LHRomMap #(.USE_DSPn(1'b1)) cart
+`else
+DSP_LHRomMap #(.USE_DSPn(1'b0)) cart
+`endif
+(
+	.MCLK        (clk_snes),
+	.RST_N       (rst_n),
+	.ENABLE      (1'b1),
+	.CA          (CA),
+	.DI          (DO),
+	.DO          (DI),
+	.CPURD_N     (CPURD_N),
+	.CPUWR_N     (CPUWR_N),
+	.PA          (PA),
+	.PARD_N      (PARD_N),
+	.PAWR_N      (PAWR_N),
+	.ROMSEL_N    (ROMSEL_N),
+	.RAMSEL_N    (RAMSEL_N),
+	.SYSCLKF_CE  (SYSCLKF_CE),
+	.SYSCLKR_CE  (SYSCLKR_CE),
+	.REFRESH     (REFRESH),
+	.IRQ_N       (IRQ_N),
+	.ROM_ADDR    (ROM_ADDR),
+	.ROM_Q       ({8'hFF, ROM_QB}),
+	.ROM_CE_N    (ROM_CE_N),
+	.ROM_OE_N    (ROM_OE_N),
+	.ROM_WORD    (ROM_WORD),
+	.BSRAM_ADDR  (BSRAM_ADDR),
+	.BSRAM_D     (BSRAM_D),
+	.BSRAM_Q     (BSRAM_Q),
+	.BSRAM_CE_N  (BSRAM_CE_N),
+	.BSRAM_OE_N  (BSRAM_OE_N),
+	.BSRAM_WE_N  (BSRAM_WE_N),
+	.MAP_ACTIVE  (),
+	.MAP_CTRL    (rom_type),
+	.ROM_MASK    (rom_mask),
+	.BSRAM_MASK  (ram_mask),
+	.LD_CLK      (clk_sys),
+	.LD_A        (ld_a),
+	.LD_D        (ld_d),
+	.LD_PWE      (ld_pwe),
+	.LD_DWE      (ld_dwe),
+	.EXT_RTC     (65'd0),
+	.CC_DIP      (8'd0),
+	.SS_BUSY     (1'b0),
+	.SS_RAM_A    (12'd0),
+	.SS_DSPN_RAM_SEL (1'b0),
+	.SS_DSPN_REGS_SEL(1'b0),
+	.SS_DI       (8'd0),
+	.SS_DO       ()
+);
+
+// ------------------------------------------------------------------ video RAM
+// two 32 KB halves (the PPU reads both bytes of a word at once); a read
+// outside a VRAM read cycle returns FF, as MiSTer's
+reg  [7:0] vram1 [0:32767], vram2 [0:32767];
+reg  [7:0] vram1_q, vram2_q;
+reg        vram_oe_d = 1;
+wire [14:0] v1a = filling ? fill_a[14:0] : VRAM1_ADDR[14:0];
+wire [14:0] v2a = filling ? fill_a[14:0] : VRAM2_ADDR[14:0];
+always @(posedge clk_snes) begin
+	vram_oe_d <= VRAM_OE_N;
+	if (filling ? 1'b1 : ~VRAM1_WE_N) vram1[v1a] <= filling ? 8'h00 : VRAM1_D;
+	vram1_q <= vram1[v1a];
+end
+always @(posedge clk_snes) begin
+	if (filling ? 1'b1 : ~VRAM2_WE_N) vram2[v2a] <= filling ? 8'h00 : VRAM2_D;
+	vram2_q <= vram2[v2a];
+end
+assign VRAM1_Q = (!VRAM_OE_N && !vram_oe_d) ? vram1_q : 8'hFF;
+assign VRAM2_Q = (!VRAM_OE_N && !vram_oe_d) ? vram2_q : 8'hFF;
+
+// ------------------------------------------------------------------ sound RAM
+reg  [7:0] aram [0:65535];
+reg  [7:0] aram_q;
+wire [15:0] aa = filling ? fill_a[15:0] : ARAM_ADDR;
+always @(posedge clk_snes) begin
+	if (filling | (~ARAM_CE_N & ~ARAM_WE_N)) aram[aa] <= filling ? aram_fill : ARAM_D;
+	aram_q <= aram[aa];
+end
+assign ARAM_Q = aram_q;
+
+// ------------------------------------------------------------------ SRAM
+// The console's bus does one access per CPU/DMA cycle (6 master clocks at
+// the fastest); a DMA cycle may read the cartridge and the work RAM ($2180)
+// at once.  The cartridge address is latched at SYSCLKR_CE, and the data is
+// taken at SYSCLKF_CE, 3 master clocks later in a fast cycle: so every
+// cycle's reads start at SYSCLKR_CE for whatever is selected (as MiSTer's
+// SDRAM does), and writes are taken at SYSCLKF_CE (address and data still
+// on the bus) and done straight after.
+//
+// clk_sys is twice the master clock from the same MMCM, so the console's
+// signals are read directly (2 clk_sys per master clock).  One SRAM access
+// is 3 clk_sys (70 ns) for a read, 4 for a write; a read is done 2.5 clk_sys
+// ... 2 master clocks after SYSCLKR_CE.  The control CPU's port gets the slot just after
+// SYSCLKF_CE when no write is waiting (or any time while the console is
+// held), so it never delays a read.
+localparam BSRAM_BASE = 22'h3C0000, WRAM_BASE = 22'h3E0000;
+
+// the part of the ROM beyond its highest power of two is mirrored (MiSTer's
+// main does this in the file; here in the address)
+wire        rom_np2  = cfg_m[23];
+wire [23:0] rom_hi   = (24'd1024 << rom_size) >> 1;             // highest power of two
+wire [23:0] rom_rmsk = (24'd1024 << cfg_m[27:24]) - 1'd1;
+reg  [21:0] rom_pa;
+always @(*) begin
+	rom_pa = ROM_ADDR[21:0] & rom_mask[21:0];
+	if (rom_np2 && (rom_pa >= rom_hi[21:0] + rom_rmsk[21:0] + 1'd1))
+		rom_pa = rom_hi[21:0] + ((rom_pa - rom_hi[21:0]) & rom_rmsk[21:0]);
+end
+
+// SYSCLKR_CE / SYSCLKF_CE as toggles; writes are taken at SYSCLKF_CE
+reg        r_tog = 0, f_tog = 0;
+reg        ww_req = 0, bw_req = 0;
+reg [16:0] ww_a = 0;
+reg  [7:0] ww_d = 0;
+reg [19:0] bw_a = 0;
+reg  [7:0] bw_d = 0;
+always @(posedge clk_snes) begin
+	if (SYSCLKR_CE) r_tog <= ~r_tog;
+	if (SYSCLKF_CE) begin
+		f_tog  <= ~f_tog;
+		ww_req <= ~WRAM_CE_N & ~WRAM_WE_N;
+		ww_a   <= WRAM_ADDR;
+		ww_d   <= WRAM_D;
+		bw_req <= ~BSRAM_CE_N & ~BSRAM_WE_N & |ram_mask;
+		bw_a   <= BSRAM_ADDR & ram_mask[19:0];
+		bw_d   <= BSRAM_D;
+	end
+end
+
+reg  [1:0] f_s = 0, r_s = 0;
+reg        w_wram = 0, w_bsram = 0;
+reg  [2:0] host_win = 0;          // clk_sys since SYSCLKF_CE was seen
+reg        rd_rom = 0, rd_wram = 0, rd_bsram = 0;
+reg [21:0] rr_a = 0, rw_a = 0, rb_a = 0;
+
+localparam S_IDLE = 0, S_RD1 = 1, S_RD2 = 2, S_WR1 = 3, S_WR2 = 4, S_WR3 = 5;
+localparam C_ROM = 0, C_WRAM = 1, C_BSRAM = 2, C_HOST = 3;
+reg  [2:0] st = S_IDLE;
+reg  [1:0] who = C_ROM;
+reg        sel_hi = 0;
+reg  [1:0] tst_s = 0;
+reg        tst_busy = 0;
+
+// (speculative: whatever the address selects, read or not)
+wire rom_req   = ~ROM_CE_N;
+wire wram_rdq  = ~WRAM_CE_N;
+wire bsram_rdq = ~BSRAM_CE_N & |ram_mask;
+
+always @(posedge clk_sys) begin
+	tst_s <= {tst_s[0], tst_req_t};
+	if (tst_s[1] ^ tst_s[0]) tst_busy <= 1;
+	if (brm_dirty_clr) bsram_dirty <= 0;
+
+	f_s <= {f_s[0], f_tog};
+	r_s <= {r_s[0], r_tog};
+	host_win <= (host_win == 3'd7) ? host_win : host_win + 1'd1;
+	if (f_s[1] ^ f_s[0]) begin
+		w_wram  <= ww_req;
+		w_bsram <= bw_req;
+		if (bw_req) bsram_dirty <= 1;
+		host_win <= 0;
+	end
+	if (r_s[1] ^ r_s[0]) begin
+		rd_rom   <= rom_req;   rr_a <= rom_pa;
+		rd_wram  <= wram_rdq;  rw_a <= WRAM_BASE + WRAM_ADDR;
+		rd_bsram <= bsram_rdq; rb_a <= BSRAM_BASE + (BSRAM_ADDR & ram_mask[19:0]);
+	end
+	if (!rst_n) begin rd_rom <= 0; rd_wram <= 0; rd_bsram <= 0; w_wram <= 0; w_bsram <= 0; end
+
+	case (st)
+		S_IDLE: begin
+			sram_oe_n <= 1; sram_we_n <= 1; sram_dout_en <= 0;
+			sram_ub_n <= 0; sram_lb_n <= 0;
+			if (w_wram | w_bsram) begin
+				w_wram <= 0;
+				if (w_wram) begin
+					who <= C_WRAM;
+					sram_a <= (WRAM_BASE + ww_a) >> 1;
+					sram_dout <= {ww_d, ww_d};
+					sram_ub_n <= ~ww_a[0]; sram_lb_n <= ww_a[0];
+				end
+				else begin
+					w_bsram <= 0;
+					who <= C_BSRAM;
+					sram_a <= (BSRAM_BASE + bw_a) >> 1;
+					sram_dout <= {bw_d, bw_d};
+					sram_ub_n <= ~bw_a[0]; sram_lb_n <= bw_a[0];
+				end
+				sram_dout_en <= 1;
+				st <= S_WR1;
+			end
+			else if (rd_rom | rd_wram | rd_bsram) begin
+				if (rd_rom)       begin rd_rom   <= 0; who <= C_ROM;   sram_a <= rr_a[21:1]; sel_hi <= rr_a[0]; end
+				else if (rd_wram) begin rd_wram  <= 0; who <= C_WRAM;  sram_a <= rw_a[21:1]; sel_hi <= rw_a[0]; end
+				else              begin rd_bsram <= 0; who <= C_BSRAM; sram_a <= rb_a[21:1]; sel_hi <= rb_a[0]; end
+				sram_oe_n <= 0;
+				st <= S_RD1;
+			end
+			else if (tst_busy && (!rst_n || (host_win < 3'd2 && !(f_s[1] ^ f_s[0])))) begin
+				who <= C_HOST;
+				sram_a <= tst_addr[21:1];
+				if (tst_we) begin
+					sram_dout <= tst_wdata;
+					sram_dout_en <= 1;
+					st <= S_WR1;
+				end
+				else begin
+					sram_oe_n <= 0;
+					st <= S_RD1;
+				end
+			end
+		end
+		S_RD1: st <= S_RD2;
+		S_RD2: begin
+			sram_oe_n <= 1;
+			case (who)
+				C_ROM:   ROM_QB  <= sel_hi ? sram_din[15:8] : sram_din[7:0];
+				C_WRAM:  WRAM_Q  <= sel_hi ? sram_din[15:8] : sram_din[7:0];
+				C_BSRAM: BSRAM_Q <= sel_hi ? sram_din[15:8] : sram_din[7:0];
+				default: begin tst_rdata <= sram_din; tst_busy <= 0; tst_ack_t <= tst_req_t; end
+			endcase
+			st <= S_IDLE;
+		end
+		S_WR1: begin sram_we_n <= 0; st <= S_WR2; end
+		S_WR2: begin sram_we_n <= 1; st <= S_WR3; end
+		S_WR3: begin
+			sram_dout_en <= 0;
+			if (who == C_HOST) begin tst_busy <= 0; tst_ack_t <= tst_req_t; end
+			st <= S_IDLE;
+		end
+		default: st <= S_IDLE;
+	endcase
+end
+
+// ------------------------------------------------------------------ pads
+// Next sticks: joy = {fire2, fire1, up, down, left, right}; Mega Drive
+// extras ext = {mode, start, A, X, Y, Z}.  As SNES buttons: B = fire 1 (B),
+// A = fire 2 (C), Y = A, X = Y, L = X, R = Z, Start, Select = Mode.
+// MiSTer order: [0] R [1] L [2] D [3] U [4] A [5] B [6] X [7] Y [8] L [9] R [10] Sel [11] Start
+wire        swap = cfg_m[20];
+wire        pads_off = cfg_m[19];
+reg   [5:0] jl_s, jr_s;
+reg   [5:0] el_s, er_s;
+reg  [11:0] kp_s;
+always @(posedge clk_snes) begin jl_s <= joy_l; jr_s <= joy_r; el_s <= ext_l; er_s <= ext_r; kp_s <= kpad[11:0]; end
+function [11:0] snes_pad(input [5:0] j, input [5:0] e);
+	snes_pad = {e[4], e[5], e[0], e[2], e[1], e[3], j[4], j[5], j[3], j[2], j[1], j[0]};
+endfunction
+wire [11:0] p1 = pads_off ? 12'd0 : snes_pad(swap ? jl_s : jr_s, swap ? el_s : er_s) | kp_s;   // player 1: the right port
+wire [11:0] p2 = pads_off ? 12'd0 : snes_pad(swap ? jr_s : jl_s, swap ? er_s : el_s);
+
+// the serial order: B Y Select Start Up Down Left Right A X L R, then 1s
+function [15:0] serial(input [11:0] p);
+	serial = ~{p[5], p[7], p[10], p[11], p[3], p[2], p[1], p[0], p[4], p[6], p[8], p[9], 4'b0000};
+endfunction
+reg  [15:0] sh1 = 16'hFFFF, sh2 = 16'hFFFF;
+reg         c1_d = 0, c2_d = 0;
+always @(posedge clk_snes) begin
+	c1_d <= JOY1_CLK;
+	c2_d <= JOY2_CLK;
+	if (JOY_STRB) begin sh1 <= serial(p1); sh2 <= serial(p2); end
+	else begin
+		if (~c1_d & JOY1_CLK) sh1 <= {sh1[14:0], 1'b0};
+		if (~c2_d & JOY2_CLK) sh2 <= {sh2[14:0], 1'b0};
+	end
+end
+// (line low = pressed; after the 16 bits a pad reads 1 in $4016/$4017:
+// the shifted-in 0s; bit 1 high = no multitap)
+assign JOY1_DI = {1'b1, sh1[15]};
+assign JOY2_DI = {1'b1, sh2[15]};
+
+// ------------------------------------------------------------------ audio
+reg [15:0] al = 0, ar = 0;
+always @(posedge clk_sys) begin al <= AUDIO_L; ar <= AUDIO_R; end
+assign pcm_l = al;
+assign pcm_r = ar;
+
+// 48 kHz: add 48, wrap at 43182
+reg [15:0] aacc = 0;
+always @(posedge clk_sys) begin
+	pcm_ce <= 0;
+	if (aacc >= 16'd43182 - 16'd48) begin aacc <= aacc + 16'd48 - 16'd43182; pcm_ce <= 1; end
+	else aacc <= aacc + 16'd48;
+end
+
+sigma_delta dac_l (.clk(clk_sys), .din(pcm_l), .dout(audio_l));
+sigma_delta dac_r (.clk(clk_sys), .din(pcm_r), .dout(audio_r));
+
+endmodule

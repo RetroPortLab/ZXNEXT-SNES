@@ -1,0 +1,778 @@
+// SNESNext control firmware: loads SNES cartridges from the SD card into
+// the SRAM, starts the SNES core, keeps the cartridge save RAM in a .srm
+// file, and runs the OSD menu and the keyboard pad.
+//
+// GPL-3.0
+#include "lib.h"
+#include "hw.h"
+#include "osd.h"
+#include "icons.h"
+#include "input.h"
+#include "fatfs/ff.h"
+
+#define VERSION "SNESNext 0.2"
+#define MACHINE "Super Nintendo"
+
+#define CORE_CFG    REG(0x1C)
+#define VID_DBG1    REG(0x1D)   // {SNES lines per frame [29:20], master clocks per frame [19:0]}
+#define VID_DBG2    REG(0x1E)   // {output line at the frame lock [20:11], output lines per lock [10:0]}
+#define KEY_PAD     REG(0x19)   // keyboard pad 1 (12 bits, MiSTer order)
+#define SAVE_DIRTY  REG(0x28)   // [0] the console wrote save RAM since the last read
+// core_cfg bits (see next/snesnext_core.v)
+#define CC_RUN      (1u << 16)
+#define CC_COLD     (1u << 17)
+#define CC_PAL      (1u << 18)
+#define CC_PADS_OFF (1u << 19)
+#define CC_SWAP     (1u << 20)
+#define CC_MDPAD    (1u << 21)
+#define CC_BLEND    (1u << 22)
+#define CC_NP2      (1u << 23)
+
+#define ROM_MAX     0x3C0000u   // SRAM: ROM below, then save RAM, then work RAM
+#define BSRAM_ADDR  0x3C0000u
+#define WRAM_ADDR   0x3E0000u
+
+static FATFS fs[2];
+static int sd_mounted;
+static int card_ok[2];
+static int home_card;            // the card with /snes: the default drive
+
+// ------------------------------------------------------------ settings
+static char rom_path[PATH_LEN] = "";
+static uint8_t mdpad;            // scan Mega Drive pads
+static uint8_t joyswap;          // player 1 on the Next's left port
+static uint8_t region;           // 0 as the cartridge says, 1 NTSC, 2 PAL
+static uint8_t blend;            // hires colour blending
+static uint8_t scanlines;
+static uint8_t force256;         // hires shown as 256 pixels
+static uint8_t aspect43 = 1;     // 720p: 4:3 (896 wide) instead of sharp (1024 wide)
+static uint8_t hdmi_audio = 1;
+static uint8_t vga_mode;         // VGA connector: 0 as the Next is set up, 1 31 kHz, 2 15 kHz RGB
+static int8_t  next_rgb = -1;    // /machines/next/config.ini scandoubler=0: RGB (SCART)
+static uint8_t hdmi720;          // HDMI as 1280x720p 60 Hz instead of 720x480p (VGA then off)
+static uint8_t autoload = 1;
+
+static uint32_t cfg_shadow;      // core_cfg
+static int rom_loaded;
+static uint8_t rom_pal;          // the cartridge's region
+
+static const char *cfg_name(void) { return "/snes/snesnext.cfg"; }
+static int atoi_(const char *v) { int n = 0; while (*v >= '0' && *v <= '9') n = n * 10 + *v++ - '0'; return n; }
+
+static void cfg_save(void)
+{
+	FIL f; UINT n; char line[PATH_LEN + 16];
+	f_mkdir("/snes");
+	if (f_open(&f, cfg_name(), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
+	snprintf_(line, sizeof(line), "rom=%s\n", rom_path);           f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "mdpad=%u\n", mdpad);            f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "joyswap=%u\n", joyswap);        f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "region=%s\n", region == 1 ? "ntsc" : region == 2 ? "pal" : "auto"); f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "blend=%u\n", blend);            f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "scanlines=%u\n", scanlines);    f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "force256=%u\naspect=%s\n", force256, aspect43 ? "4:3" : "sharp"); f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "hdmi_audio=%u\n", hdmi_audio);  f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "hdmi_video=%s\n", hdmi720 ? "720p" : "480p"); f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "vga=%s\n", vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto"); f_write(&f, line, strlen(line), &n);
+	snprintf_(line, sizeof(line), "autoload=%u\n", autoload);      f_write(&f, line, strlen(line), &n);
+	f_close(&f);
+}
+
+// The Next's own video setting (NextZXOS keeps it): scandoubler=0 is 15 kHz
+// RGB for SCART, 1 is 31 kHz VGA
+static void next_cfg_load(void)
+{
+	FIL f; UINT n;
+	if (f_open(&f, "0:/machines/next/config.ini", FA_READ) != FR_OK &&
+	    f_open(&f, "1:/machines/next/config.ini", FA_READ) != FR_OK) { printf_("next: no config.ini\n"); return; }
+	char *data = (char *)scratch;
+	f_read(&f, data, sizeof(scratch) - 1, &n);
+	data[n] = 0;
+	f_close(&f);
+	for (char *l = data; *l; ) {
+		char *e = strchr(l, '\n'); if (e) *e = 0;
+		char *c = strchr(l, ';'); if (c) *c = 0;
+		while (*l == ' ' || *l == '\t') l++;
+		if (!memcmp(l, "scandoubler", 11)) {
+			char *v = strchr(l, '=');
+			if (v) { v++; while (*v == ' ') v++; next_rgb = *v == '0'; }
+		}
+		if (!e) break;
+		l = e + 1;
+	}
+	printf_("next: config.ini %s\n", next_rgb < 0 ? "has no scandoubler line" : next_rgb ? "RGB 15 kHz" : "VGA/HDMI 31 kHz");
+}
+
+static void cfg_load(void)
+{
+	FIL f; UINT n;
+	if (f_open(&f, cfg_name(), FA_READ) != FR_OK) return;
+	char *data = (char *)scratch;
+	f_read(&f, data, sizeof(scratch) - 1, &n);
+	data[n] = 0;
+	f_close(&f);
+	for (char *l = data; *l; ) {
+		char *e = strchr(l, '\n'); if (e) *e = 0;
+		char *r = strchr(l, '\r'); if (r) *r = 0;
+		char *v = strchr(l, '=');
+		if (v) {
+			*v++ = 0;
+			if (!strcmp(l, "rom")) strlcpy_(rom_path, v, sizeof(rom_path));
+			else if (!strcmp(l, "mdpad")) mdpad = v[0] == '1';
+			else if (!strcmp(l, "joyswap")) joyswap = v[0] == '1';
+			else if (!strcmp(l, "region")) region = !strcmp(v, "ntsc") ? 1 : !strcmp(v, "pal") ? 2 : 0;
+			else if (!strcmp(l, "blend")) blend = v[0] == '1';
+			else if (!strcmp(l, "scanlines")) scanlines = atoi_(v) & 3;
+			else if (!strcmp(l, "force256")) force256 = v[0] == '1';
+			else if (!strcmp(l, "aspect")) aspect43 = v[0] == '4';
+			else if (!strcmp(l, "hdmi_audio")) hdmi_audio = v[0] != '0';
+			else if (!strcmp(l, "hdmi_video")) hdmi720 = !strcmp(v, "720p");
+			else if (!strcmp(l, "vga")) vga_mode = !strcmp(v, "31k") ? 1 : !strcmp(v, "15k") ? 2 : 0;
+			else if (!strcmp(l, "autoload")) autoload = v[0] != '0';
+		}
+		if (!e) break;
+		l = e + 1;
+	}
+}
+
+// ------------------------------------------------------------ core control
+static void set_video(void)
+{
+	VIDEO = (scanlines & 3) | (force256 << 2) | (aspect43 << 3) | ((uint32_t)hdmi720 << 14);
+	int rgb = vga_mode == 2 || (vga_mode == 0 && next_rgb == 1);
+	MISC  = (hdmi_audio ? 0 : MISC_DVI) | (rgb ? MISC_RGB15K : 0);
+}
+
+static void core_write(void)
+{
+	uint32_t c = cfg_shadow & ~(CC_MDPAD | CC_SWAP | CC_PADS_OFF | CC_BLEND | CC_PAL);
+	if (mdpad)    c |= CC_MDPAD;
+	if (joyswap)  c |= CC_SWAP;
+	if (blend)    c |= CC_BLEND;
+	if (region == 2 || (region == 0 && rom_pal)) c |= CC_PAL;
+	if (osd_visible()) c |= CC_PADS_OFF;
+	cfg_shadow = c;
+	CORE_CFG = c;
+	KEY_PAD = osd_visible() ? 0 : input_pad();
+}
+
+static void console_reset(void)
+{
+	if (!rom_loaded) return;
+	cfg_shadow &= ~(CC_RUN | CC_COLD);
+	core_write();
+	delay_ms(2);
+	cfg_shadow |= CC_RUN;
+	core_write();
+}
+
+// SRAM port: byte address, one 16-bit word at a time
+static inline void tst_wait(void) { while (TST_CTRL & 1) ; }
+static void tst_wr(uint32_t a, uint16_t d) { TST_ADDR = a; TST_DATA = d; tst_wait(); }
+static uint16_t tst_rd(uint32_t a) { TST_ADDR = a; TST_CTRL = 1; tst_wait(); return TST_DATA; }
+
+static char status_msg[34];
+
+// ------------------------------------------------------------ save RAM
+// <game>.srm next to the ROM, as MiSTer's; written a while after the game
+// stops changing it
+static char sav_path[PATH_LEN];
+static uint32_t sav_size;
+
+static void sav_load(const char *rom)
+{
+	FIL f; UINT n;
+	strlcpy_(sav_path, rom, sizeof(sav_path));
+	char *e = strrchr(sav_path, '.'); if (e) strcpy(e, ".srm"); else strlcat_(sav_path, ".srm", sizeof(sav_path));
+	uint32_t a = 0;
+	if (f_open(&f, sav_path, FA_READ) == FR_OK) {
+		while (a < sav_size) {
+			UINT want = sav_size - a > sizeof(scratch) ? sizeof(scratch) : sav_size - a;
+			if (f_read(&f, scratch, want, &n) != FR_OK || !n) break;
+			for (UINT i = 0; i + 1 < n; i += 2) tst_wr(BSRAM_ADDR + a + i, scratch[i] | (scratch[i + 1] << 8));
+			a += n;
+		}
+		f_close(&f);
+	}
+	printf_("save: %s, %u of %u bytes\n", sav_path, (unsigned)a, (unsigned)sav_size);
+	for (; a < sav_size; a += 2) tst_wr(BSRAM_ADDR + a, 0xFFFF);
+	(void)SAVE_DIRTY;
+}
+
+static void sav_save(void)
+{
+	FIL f; UINT n;
+	if (!sav_size || !sav_path[0]) return;
+	if (f_open(&f, sav_path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
+	for (uint32_t a = 0; a < sav_size; a += 256) {
+		for (int i = 0; i < 256; i += 2) { uint16_t w = tst_rd(BSRAM_ADDR + a + i); scratch[i] = w; scratch[i + 1] = w >> 8; }
+		f_write(&f, scratch, 256, &n);
+	}
+	f_close(&f);
+	printf_("save: wrote %s\n", sav_path);
+}
+
+static void sav_poll(void)
+{
+	static uint32_t next, last_write;
+	static int pending;
+	uint32_t now = millis();
+	if (!sav_size || (int32_t)(now - next) < 0) return;
+	next = now + 250;
+	if (SAVE_DIRTY & 1) { pending = 1; last_write = now; }
+	else if (pending && now - last_write > 1500) { pending = 0; sav_save(); }
+}
+
+// ------------------------------------------------------------ cartridge header
+// MiSTer's Main (support/snes/snes.cpp): score the three possible header
+// places by the first opcode at the reset vector and the header's own
+// fields, then the ROM and save RAM sizes, the map and the region.
+enum { H_MAPPER = 0x15, H_ROMTYPE = 0x16, H_ROMSIZE = 0x17, H_RAMSIZE = 0x18, H_REGION = 0x19,
+       H_COMPANY = 0x1a, H_COMPLEMENT = 0x1c, H_CHECKSUM = 0x1e, H_RESET = 0x3c };
+
+static FIL *hf;
+static uint32_t h_skip, h_size;
+static uint8_t file_byte(uint32_t a)
+{
+	uint8_t b = 0xFF; UINT n;
+	if (a >= h_size) return 0xFF;
+	f_lseek(hf, h_skip + a);
+	f_read(hf, &b, 1, &n);
+	return b;
+}
+
+static int score_header(uint32_t addr, uint8_t *h)
+{
+	UINT n;
+	if (h_size < addr + 64) return 0;
+	f_lseek(hf, h_skip + addr);
+	if (f_read(hf, h, 64, &n) != FR_OK || n != 64) return 0;
+	int score = 0;
+	uint16_t rv = h[H_RESET] | (h[H_RESET + 1] << 8);
+	uint16_t cs = h[H_CHECKSUM] | (h[H_CHECKSUM + 1] << 8);
+	uint16_t cc = h[H_COMPLEMENT] | (h[H_COMPLEMENT + 1] << 8);
+	uint8_t mapper = h[H_MAPPER] & ~0x10;
+	if (rv < 0x8000) return 0;
+	uint8_t op = file_byte((addr & ~0x7fffu) | (rv & 0x7fff));
+	if (op == 0x78 || op == 0x18 || op == 0x38 || op == 0x9c || op == 0x4c || op == 0x5c) score += 8;
+	if (op == 0xc2 || op == 0xe2 || op == 0xad || op == 0xae || op == 0xac || op == 0xaf || op == 0xa9 ||
+	    op == 0xa2 || op == 0xa0 || op == 0x20 || op == 0x22) score += 4;
+	if (op == 0x40 || op == 0x60 || op == 0x6b || op == 0xcd || op == 0xec || op == 0xcc) score -= 4;
+	if (op == 0x00 || op == 0x02 || op == 0xdb || op == 0x42 || op == 0xff) score -= 8;
+	if ((uint16_t)(cs + cc) == 0xffff && cs && cc) score += 4;
+	if (addr == 0x007fc0 && mapper == 0x20) score += 2;
+	if (addr == 0x00ffc0 && mapper == 0x21) score += 2;
+	if (addr == 0x007fc0 && mapper == 0x22) score += 2;
+	if (addr == 0x40ffc0 && mapper == 0x25) score += 2;
+	if (h[H_COMPANY] == 0x33) score += 2;
+	if (h[H_ROMTYPE] < 0x08) score++;
+	if (h[H_ROMSIZE] < 0x10) score++;
+	if (h[H_RAMSIZE] < 0x08) score++;
+	if (h[H_REGION] < 14) score++;
+	return score < 0 ? 0 : score;
+}
+
+// fills type (map_ctrl), romsz, ramsz, pal; 0 = no usable header
+static int detect(FIL *f, uint32_t skip, uint32_t size, uint8_t *type, uint8_t *romsz, uint8_t *ramsz, uint8_t *pal, uint8_t *chip, const char **why)
+{
+	uint8_t hl[64], hh[64], hx[64], *h;
+	hf = f; h_skip = skip; h_size = size;
+	int sl = score_header(0x007fc0, hl), sh = score_header(0x00ffc0, hh), sx = score_header(0x40ffc0, hx);
+	if (sx) sx += 4;
+	uint32_t addr;
+	if (sl >= sh && sl >= sx) { addr = sl ? 0x007fc0 : 0; h = hl; }
+	else if (sh >= sx) { addr = 0x00ffc0; h = hh; }
+	else { addr = 0x40ffc0; h = hx; }
+	if (!addr) { *why = "No SNES header found"; return 0; }
+
+	uint8_t rs = h[H_RAMSIZE]; if (rs >= 0x09) rs = 0;
+	uint8_t z = 15; uint32_t s = size - 1;
+	if (!(s & 0xFF000000)) while (!(s & 0x1000000)) { z--; s <<= 1; }
+	*type = (addr == 0x00ffc0) ? 1 : (addr == 0x40ffc0) ? 2 : 0;
+	// special chips: DSP-1..4 and OBC1 are built (MiSTer's type codes);
+	// the others have no hardware here
+	uint8_t m = h[H_MAPPER], t = h[H_ROMTYPE];
+	*chip = 0;
+	if ((m == 0x20 && (t == 0x13 || t == 0x14 || t == 0x15 || t == 0x1a)) ||
+	    (m == 0x23 && t >= 0x32 && t <= 0x35)) { *why = "Super FX / SA-1: not built"; return 0; }
+	if ((m == 0x20 && t == 0xf3) || (m == 0x32 && (t == 0x43 || t == 0x45)) || (m == 0x3a && (t == 0xf5 || t == 0xf9)))
+		{ *why = "CX4 / S-DD1 / SPC7110: not built"; return 0; }
+	if (m == 0x30 && t == 0xf6) { *why = "ST010 / ST011: not built"; return 0; }
+	if (m == 0x20 && t == 0x03) { *type |= 0x84; *chip = 1; }                         // DSP-1
+	else if ((m == 0x21 && t == 0x03) || (m == 0x30 && t == 0x05 && h[H_COMPANY] != 0xb2) ||
+	         (m == 0x31 && (t == 0x03 || t == 0x05))) { *type |= 0x80; *chip = 2; }   // DSP-1B
+	else if (m == 0x20 && t == 0x05) { *type |= 0x90; *chip = 3; }                    // DSP-2
+	else if (m == 0x30 && t == 0x05) { *type |= 0xA0; *chip = 4; }                    // DSP-3
+	else if (m == 0x30 && t == 0x03) { *type |= 0xB0; *chip = 5; }                    // DSP-4
+	else if (m == 0x30 && t == 0x25) *type |= 0xC0;                                   // OBC1
+	*romsz = z;
+	*ramsz = rs > 7 ? 7 : rs;              // up to 128 KB
+	uint8_t reg = h[H_REGION];
+	*pal = (reg >= 0x02 && reg <= 0x0C) || reg == 0x11;
+	printf_("rom: header at %06X, type %02X, rom 2^%u KB, save %u KB, %s\n", (unsigned)addr, *type, *romsz,
+	        *ramsz ? 1u << *ramsz : 0u, *pal ? "PAL" : "NTSC");
+	return 1;
+}
+
+// The DSP-n chip's own ROM, from /snes (8192 bytes: 2048 x 3 program, 1024
+// x 2 data, little-endian: dsp1.rom, dsp1b.rom, dsp2.rom, dsp3.rom,
+// dsp4.rom as other emulators use them).  DSP-1 and 1B stand in for each
+// other.
+#define DSP_ROM     REG(0x27)
+#define CC_DSPLD    (1u << 28)
+static int dsp_load_file(const char *name)
+{
+	FIL f; UINT n;
+	char p[32];
+	snprintf_(p, sizeof(p), "/snes/%s.rom", name);
+	if (f_open(&f, p, FA_READ) != FR_OK) return 0;
+	if (f_size(&f) < 8192) { f_close(&f); return 0; }
+	CORE_CFG = cfg_shadow | CC_DSPLD;
+	CORE_CFG = cfg_shadow;
+	uint32_t a = 0;
+	while (a < 8192) {
+		UINT want = 8192 - a > sizeof(scratch) ? sizeof(scratch) : 8192 - a;
+		if (f_read(&f, scratch, want, &n) != FR_OK || !n) break;
+		for (UINT i = 0; i < n; i++) DSP_ROM = scratch[i];
+		a += n;
+	}
+	f_close(&f);
+	printf_("dsp: %s, %u bytes\n", p, (unsigned)a);
+	return a == 8192;
+}
+static int dsp_load(uint8_t chip)
+{
+	static const char *const names[6] = { "", "dsp1", "dsp1b", "dsp2", "dsp3", "dsp4" };
+	if (dsp_load_file(names[chip])) return 1;
+	if (chip == 1) return dsp_load_file("dsp1b");
+	if (chip == 2) return dsp_load_file("dsp1");
+	return 0;
+}
+
+// work RAM power-on contents, MiSTer's default pattern
+static void wram_fill(void)
+{
+	for (uint32_t a = 0; a < 0x20000; a += 2) {
+		uint8_t lo = ((a >> 8) ^ (a >> 2)) & 1 ? 0x66 : 0x99;
+		uint8_t hi = (((a + 1) >> 8) ^ ((a + 1) >> 2)) & 1 ? 0x66 : 0x99;
+		tst_wr(WRAM_ADDR + a, lo | (hi << 8));
+	}
+}
+
+static void console_restart(void)
+{
+	if (!rom_loaded) return;
+	cfg_shadow = (cfg_shadow & ~CC_RUN) | CC_COLD;
+	core_write();
+	wram_fill();
+	delay_ms(10);                      // the core clears its video and sound RAM meanwhile
+	cfg_shadow &= ~CC_COLD;
+	core_write();
+	delay_ms(2);
+	cfg_shadow |= CC_RUN;
+	core_write();
+}
+
+// Load a .sfc/.smc file (a 512-byte copier header is skipped) to SRAM 0
+static int load_rom(const char *path)
+{
+	FIL f; UINT n;
+	status_msg[0] = 0;
+	if (rom_loaded) sav_save();
+	if (f_open(&f, path, FA_READ) != FR_OK) { strlcpy_(status_msg, "Can't open the file", sizeof(status_msg)); return 0; }
+	uint32_t size = f_size(&f), skip = (size & 512) ? 512 : 0;
+	size -= skip;
+	if (size < 0x8000) { f_close(&f); strlcpy_(status_msg, "Not a SNES ROM", sizeof(status_msg)); return 0; }
+	if (size > ROM_MAX) { f_close(&f); strlcpy_(status_msg, "ROM too big (3.75 MB max)", sizeof(status_msg)); return 0; }
+	uint8_t type, romsz, ramsz, pal, chip;
+	const char *why = 0;
+	if (!detect(&f, skip, size, &type, &romsz, &ramsz, &pal, &chip, &why)) { f_close(&f); strlcpy_(status_msg, why, sizeof(status_msg)); return 0; }
+
+	// hold the console, clearing its memories
+	rom_loaded = 0;
+	cfg_shadow = (cfg_shadow & ~CC_RUN) | CC_COLD;
+	core_write();
+
+	if (chip && !dsp_load(chip)) {
+		static const char *const need[6] = { "", "dsp1.rom", "dsp1b.rom", "dsp2.rom", "dsp3.rom", "dsp4.rom" };
+		f_close(&f);
+		snprintf_(status_msg, sizeof(status_msg), "Put %s in /snes", need[chip]);
+		return 0;
+	}
+
+	f_lseek(&f, skip);
+	uint32_t a = 0;
+	while (a < size) {
+		UINT want = size - a > sizeof(scratch) ? sizeof(scratch) : size - a;
+		if (f_read(&f, scratch, want, &n) != FR_OK || !n) break;
+		for (UINT i = 0; i + 1 < n; i += 2) tst_wr(a + i, scratch[i] | (scratch[i + 1] << 8));
+		a += n;
+	}
+	f_close(&f);
+	if (a < size) { strlcpy_(status_msg, "Read error", sizeof(status_msg)); return 0; }
+	printf_("rom: %s, %u KB%s\n", path, (unsigned)(size >> 10), skip ? ", header skipped" : "");
+
+	// a size that isn't a power of two: the part above the highest power of
+	// two repeats (as a power of two itself, the largest that fits)
+	uint32_t c = (uint32_t)type | ((uint32_t)romsz << 8) | ((uint32_t)ramsz << 12);
+	uint32_t p2 = 1024u << romsz;
+	if (size != p2) {
+		uint32_t r = size - (p2 >> 1), rk = 0;
+		while ((1024u << (rk + 1)) <= r && rk < 15) rk++;
+		c |= CC_NP2 | (rk << 24);
+	}
+	rom_pal = pal;
+	sav_size = ramsz ? 1024u << ramsz : 0;
+	wram_fill();
+	if (sav_size) sav_load(path); else sav_path[0] = 0;
+
+	cfg_shadow = (cfg_shadow & ~0x0F00FFFFu & ~CC_NP2) | c;
+	core_write();
+	delay_ms(10);                      // video and sound RAM cleared meanwhile
+	cfg_shadow &= ~CC_COLD;
+	core_write();
+	delay_ms(2);
+	cfg_shadow |= CC_RUN;
+	core_write();
+	rom_loaded = 1;
+	return 1;
+}
+
+// ------------------------------------------------------------ file list
+// (the names share the 3 KB scratch buffer; loading a game overwrites them,
+// and the list is read again when it next opens)
+#define MAX_FILES 160
+#define name_pool ((char *)scratch)
+#define NAME_POOL_SIZE ((int)sizeof(scratch))
+static int   pool_used;
+static char *file_names[MAX_FILES];
+static uint8_t file_isdir[MAX_FILES];
+static int file_count;
+static char cur_dir[128] = "/snes";
+
+static const char *basename_(const char *p) { const char *s = strrchr(p, '/'); return s ? s + 1 : p; }
+
+static int add_file(const char *name, int dir)
+{
+	int n = strlen(name) + 1;
+	if (file_count >= MAX_FILES || pool_used + n > NAME_POOL_SIZE) return 0;
+	file_names[file_count] = name_pool + pool_used;
+	memcpy(name_pool + pool_used, name, n);
+	pool_used += n;
+	file_isdir[file_count++] = dir;
+	return 1;
+}
+
+// the top of a card: "", "/", "0:", "0:/", "1:", "1:/"
+static int at_root(const char *p)
+{
+	if (p[0] && p[1] == ':') p += 2;
+	return !p[0] || !strcmp(p, "/");
+}
+static int is_card_name(const char *n) { return (n[0] == '0' || n[0] == '1') && n[1] == ':' && !n[2]; }
+
+static void scan_dir(void)
+{
+	DIR d; FILINFO fi;
+	file_count = 0; pool_used = 0;
+	if (!at_root(cur_dir)) add_file("..", 1);
+	else if (card_ok[0] && card_ok[1]) {
+		// at the top of a card: the other card is a folder too
+		int here = (cur_dir[0] && cur_dir[1] == ':') ? cur_dir[0] - '0' : home_card;
+		add_file(here ? "0:" : "1:", 1);
+	}
+	if (f_opendir(&d, cur_dir[0] ? cur_dir : "/") != FR_OK) return;
+	while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
+		if (fi.fattrib & (AM_HID | AM_SYS)) continue;
+		int dir = (fi.fattrib & AM_DIR) != 0;
+		const char *ext = strrchr(fi.fname, '.');
+		int match = ext && (!strcasecmp(ext, ".sfc") || !strcasecmp(ext, ".smc") || !strcasecmp(ext, ".bin"));
+		if (!dir && !match) continue;
+		if (!add_file(fi.fname, dir)) break;
+	}
+	f_closedir(&d);
+	for (int i = 1; i < file_count; i++) for (int j = i; j > 0; j--) {
+		int a = j - 1, b = j;
+		if (!strcmp(file_names[a], "..")) break;
+		int swap = (file_isdir[b] > file_isdir[a]) ||
+		           (file_isdir[b] == file_isdir[a] && strcasecmp(file_names[b], file_names[a]) < 0);
+		if (!swap) break;
+		char *t = file_names[a]; file_names[a] = file_names[b]; file_names[b] = t;
+		uint8_t td = file_isdir[a]; file_isdir[a] = file_isdir[b]; file_isdir[b] = td;
+	}
+}
+
+// ------------------------------------------------------------ menu
+enum { M_MAIN, M_FILES, M_OPTS };
+enum { MI_LOAD, MI_RESET, MI_MDPAD, MI_SWAP, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
+static int menu_mode, menu_sel, menu_top;
+
+// a selected name too long for its line scrolls: a pause, along to its end,
+// a pause, back to the start
+static int scroll_t, scroll_on;
+static const char *scrolled(const char *s, int room)
+{
+	int max = (int)strlen(s) - room;
+	if (max <= 0) return s;
+	scroll_on = 1;
+	if (scroll_t > max + 10) scroll_t = 0;
+	int pos = scroll_t < 5 ? 0 : scroll_t - 5;
+	return s + (pos > max ? max : pos);
+}
+
+static void draw_title(const char *page)
+{
+	char line[40];
+	snprintf_(line, sizeof(line), " %s", page ? page : VERSION);
+	int n = strlen(line);
+	while (n < OSD_COLS - 15) line[n++] = ' ';
+	strlcpy_(line + n, MACHINE, sizeof(line) - n);
+	osd_print(0, line, 0);
+	osd_style(0, ST_TITLE);
+}
+
+static void draw_footer(const char *text, int warn)
+{
+	char line[40];
+	snprintf_(line, sizeof(line), " %s", text);
+	osd_print(15, line, 0);
+	osd_style(15, warn ? ST_WARN : ST_FOOT);
+}
+
+static const char *const scan_names[4] = { "off", "light (25%)", "medium (50%)", "dark (75%)" };
+
+static void draw_menu(void)
+{
+	char v[40];
+	osd_clear();
+	scroll_on = 0;
+	if (menu_mode == M_MAIN) {
+		draw_title(0);
+		for (int i = 0; i < MAIN_ITEMS; i++) {
+			int sel = i == menu_sel, l = 1 + i;
+			switch (i) {
+			case MI_LOAD:     { const char *g = rom_path[0] ? basename_(rom_path) : "none";
+			                    osd_item(l, IC_KICK, "Game", sel ? scrolled(g, 23) : g, sel, 0); break; }
+			case MI_RESET:    osd_item(l, IC_RESET, "Reset console", 0, sel, 0); break;
+			case MI_MDPAD:    osd_item(l, IC_JOYSTICK, "Mega Drive pads", mdpad ? "on" : "off", sel, 1); break;
+			case MI_SWAP:     osd_item(l, IC_JOYSTICK, "Player 1", joyswap ? "left port" : "right port", sel, 1); break;
+			case MI_REGION:   osd_item(l, IC_VIDEO, "Video region", region == 1 ? "NTSC 60 Hz" : region == 2 ? "PAL 50 Hz" : rom_pal ? "Auto: PAL" : "Auto: NTSC", sel, 1); break;
+			case MI_F256:     osd_item(l, IC_VIDEO, "Force 256px", force256 ? "on" : "off", sel, 1); break;
+			case MI_ASPECT:   osd_item(l, IC_VIDEO, "Aspect ratio", !hdmi720 ? "4:3 (480p)" : aspect43 ? "4:3" : "sharp, wider", sel, 1); break;
+			case MI_BLEND:    osd_item(l, IC_VIDEO, "Hires blend", blend ? "on" : "off", sel, 1); break;
+			case MI_SCAN:     osd_item(l, IC_VIDEO, "Scanlines", scan_names[scanlines], sel, 1); break;
+			case MI_HDMI:     osd_item(l, IC_AUDIO, "HDMI audio", hdmi_audio ? "on" : "off (DVI)", sel, 1); break;
+			case MI_TIMING:   osd_item(l, IC_VIDEO, "HDMI video", hdmi720 ? "720p (VGA off)" : "480p", sel, 1); break;
+			case MI_VGA:      { int rgb = vga_mode == 2 || (vga_mode == 0 && next_rgb == 1);
+			                    osd_item(l, IC_VIDEO, "VGA", vga_mode == 1 ? "31 kHz" : vga_mode == 2 ? "15 kHz RGB" : rgb ? "as Next: RGB" : "as Next: 31 kHz", sel, 1); break; }
+			case MI_AUTO:     osd_item(l, IC_KICK, "Start last game", autoload ? "yes" : "no", sel, 1); break;
+			case MI_EXIT:     osd_item(l, IC_EXIT, "Exit menu", 0, sel, 0); break;
+			}
+		}
+		osd_rule(1 + MI_RESET); osd_rule(1 + MI_SWAP); osd_rule(1 + MI_VGA); osd_rule(1 + MI_AUTO);
+		if (!sd_mounted) draw_footer("No SD card / FAT32", 1);
+		else if (status_msg[0]) draw_footer(status_msg, 1);
+		else if (!rom_loaded) draw_footer("Choose a game in /snes", 0);
+		else if (menu_sel >= MI_MDPAD && menu_sel <= MI_AUTO) draw_footer("\x1e \x1f change   Esc close", 0);
+		else draw_footer("Enter select   Esc close", 0);
+	}
+	else {
+		draw_title("Choose a game");
+		for (int i = 0; i < 13; i++) {
+			int n = menu_top + i;
+			if (n >= file_count) break;
+			const char *ic = file_isdir[n] ? (strcmp(file_names[n], "..") ? IC_FOLDER : IC_PARENT) : IC_KICK;
+			const char *nm = !strcmp(file_names[n], "..") ? "Parent folder" :
+			                 is_card_name(file_names[n]) ? (file_names[n][0] == '0' ? "SD card 0" : "SD card 1") : file_names[n];
+			if (n == menu_sel) {
+				// (28 columns; the copy keeps the tail off the scroll bar's column)
+				strlcpy_(v, scrolled(nm, 28), 29);
+				nm = v;
+			}
+			osd_item(2 + i, ic, nm, 0, n == menu_sel, 0);
+		}
+		osd_scrollbar(2, 13, menu_top, 13, file_count);
+		snprintf_(v, sizeof(v), " %s", cur_dir[0] ? cur_dir : "/");
+		osd_print(1, v, 0);
+		osd_style(1, ST_DIM);
+		osd_rule(1);
+		if (!file_count) osd_item(3, 0, "No games here", 0, 0, 0);
+		draw_footer(".sfc .smc cartridges", 0);
+	}
+	osd_update();
+}
+
+static void menu_open(void)
+{
+	input_release_all();
+	menu_mode = M_MAIN; menu_sel = 0;
+	status_msg[0] = 0;
+	osd_show(1);
+	core_write();
+	draw_menu();
+}
+
+static void menu_close(void) { osd_show(0); core_write(); }
+
+static void open_files(void)
+{
+	menu_mode = M_FILES;
+	menu_sel = menu_top = 0;
+	// start in the folder of the current game
+	if (rom_path[0]) {
+		strlcpy_(cur_dir, rom_path, sizeof(cur_dir));
+		char *s = strrchr(cur_dir, '/'); if (s) *s = 0;
+		DIR d; if (f_opendir(&d, cur_dir[0] ? cur_dir : "/") != FR_OK) strcpy(cur_dir, "/snes"); else f_closedir(&d);
+	}
+	scan_dir();
+	// select the current game
+	for (int i = 0; i < file_count; i++)
+		if (rom_path[0] && !strcmp(file_names[i], basename_(rom_path))) { menu_sel = i; menu_top = i > 6 ? i - 6 : 0; }
+}
+
+static void menu_key(int k)
+{
+	scroll_t = 0;
+	if (menu_mode == M_MAIN) {
+		int d = k == MK_LEFT ? -1 : 1;
+		switch (k) {
+		case MK_UP:   menu_sel = (menu_sel + MAIN_ITEMS - 1) % MAIN_ITEMS; break;
+		case MK_DOWN: menu_sel = (menu_sel + 1) % MAIN_ITEMS; break;
+		case MK_ESC: case MK_BACK: menu_close(); return;
+		case MK_LEFT: case MK_RIGHT: case MK_ENTER:
+			switch (menu_sel) {
+			case MI_LOAD:  if (k == MK_ENTER || k == MK_RIGHT) open_files(); break;
+			case MI_RESET: if (k == MK_ENTER) { console_reset(); menu_close(); return; } break;
+			case MI_MDPAD:    mdpad = !mdpad; core_write(); cfg_save(); break;
+			case MI_SWAP:     joyswap = !joyswap; core_write(); cfg_save(); break;
+			case MI_REGION:   region = (region + (d < 0 ? 2 : 1)) % 3; cfg_save(); console_restart(); break;
+			case MI_F256:     force256 = !force256; set_video(); cfg_save(); break;
+			case MI_ASPECT:   aspect43 = !aspect43; set_video(); cfg_save(); break;
+			case MI_BLEND:    blend = !blend; core_write(); cfg_save(); break;
+			case MI_SCAN:     scanlines = (scanlines + d) & 3; set_video(); cfg_save(); break;
+			case MI_HDMI:     hdmi_audio = !hdmi_audio; set_video(); cfg_save(); break;
+			case MI_TIMING:   hdmi720 = !hdmi720; set_video(); cfg_save(); break;
+			case MI_VGA:      vga_mode = (vga_mode + (d < 0 ? 2 : 1)) % 3; set_video(); cfg_save(); break;
+			case MI_AUTO:     autoload = !autoload; cfg_save(); break;
+			case MI_EXIT:     if (k == MK_ENTER) { menu_close(); return; } break;
+			}
+			break;
+		}
+	}
+	else {
+		switch (k) {
+		case MK_UP:   if (menu_sel > 0) menu_sel--; break;
+		case MK_DOWN: if (menu_sel < file_count - 1) menu_sel++; break;
+		case MK_LEFT:  menu_sel = menu_sel > 12 ? menu_sel - 12 : 0; break;
+		case MK_RIGHT: menu_sel = menu_sel + 12 < file_count ? menu_sel + 12 : (file_count ? file_count - 1 : 0); break;
+		case MK_ESC: case MK_BACK: menu_mode = M_MAIN; menu_sel = MI_LOAD; break;
+		case MK_ENTER:
+			if (!file_count) break;
+			if (file_isdir[menu_sel]) {
+				if (!strcmp(file_names[menu_sel], "..")) { char *s = strrchr(cur_dir, '/'); if (s) *s = 0; }
+				else if (is_card_name(file_names[menu_sel])) strlcpy_(cur_dir, file_names[menu_sel], sizeof(cur_dir));
+				else { strlcat_(cur_dir, "/", sizeof(cur_dir)); strlcat_(cur_dir, file_names[menu_sel], sizeof(cur_dir)); }
+				menu_sel = menu_top = 0;
+				scan_dir();
+			}
+			else {
+				char path[PATH_LEN];
+				snprintf_(path, sizeof(path), "%s/%s", cur_dir, file_names[menu_sel]);
+				draw_footer("Loading...", 0); osd_update();
+				if (load_rom(path)) {
+					strlcpy_(rom_path, path, sizeof(rom_path));
+					cfg_save();
+					menu_mode = M_MAIN;
+					menu_close();
+					return;
+				}
+				menu_mode = M_MAIN; menu_sel = MI_LOAD;
+			}
+			break;
+		default:
+			if (k > 0 && k < 0x100)
+				for (int i = 0; i < file_count; i++)
+					if (tolower(file_names[i][0]) == k) { menu_sel = i; break; }
+			break;
+		}
+		if (menu_sel < menu_top) menu_top = menu_sel;
+		if (menu_sel >= menu_top + 13) menu_top = menu_sel - 12;
+	}
+	draw_menu();
+}
+
+// The menu with a joystick: directions move (repeating while held),
+// fire 1 = Enter, fire 2 = back.  Either port.
+static void joy_menu_poll(void)
+{
+	static uint32_t prev, t_next;
+	uint32_t in = INPUTS, j = (in & 0x3F) | ((in >> 8) & 0x3F);   // {fire2, fire1, up, down, left, right}
+	uint32_t now = millis(), pressed = j & ~prev;
+	if (pressed & 0x08) input_menu_push(MK_UP);
+	if (pressed & 0x04) input_menu_push(MK_DOWN);
+	if (pressed & 0x02) input_menu_push(MK_LEFT);
+	if (pressed & 0x01) input_menu_push(MK_RIGHT);
+	if (pressed & 0x10) input_menu_push(MK_ENTER);
+	if (pressed & 0x20) input_menu_push(MK_ESC);
+	if (pressed & 0x0F) t_next = now + 400;
+	else if ((j & 0x0C) && (int32_t)(now - t_next) >= 0) {     // up/down repeat
+		input_menu_push((j & 0x08) ? MK_UP : MK_DOWN);
+		t_next = now + 80;
+	}
+	prev = j;
+}
+
+// ------------------------------------------------------------ main
+int main(void)
+{
+	POST = 0x01;
+	printf_("\n" VERSION " " MACHINE "\n");
+	CORE_CFG = 0;
+	set_video();
+	osd_show(0);
+	input_init();
+
+	for (int tries = 0; tries < 3 && !card_ok[0]; tries++) {
+		card_ok[0] = f_mount(&fs[0], "0:", 1) == FR_OK;
+		if (!card_ok[0]) delay_ms(200);
+	}
+	card_ok[1] = f_mount(&fs[1], "1:", 1) == FR_OK;
+	sd_mounted = card_ok[0] | card_ok[1];
+	{
+		FILINFO fi;
+		int has0 = card_ok[0] && f_stat("0:/snes", &fi) == FR_OK;
+		int has1 = card_ok[1] && f_stat("1:/snes", &fi) == FR_OK;
+		home_card = (!has0 && has1) || (!card_ok[0] && card_ok[1]);
+		f_chdrive(home_card ? "1:" : "0:");
+		printf_("sd: SD0 %s, SD1 %s; /snes on SD%d\n", card_ok[0] ? (has0 ? "with /snes" : "mounted") : "none",
+		        card_ok[1] ? (has1 ? "with /snes" : "mounted") : "none", home_card);
+	}
+	POST = sd_mounted ? 0x02 : 0x42;
+	if (sd_mounted) { next_cfg_load(); cfg_load(); }
+	set_video();
+	core_write();
+
+	if (sd_mounted && autoload && rom_path[0] && load_rom(rom_path)) ;
+	else menu_open();
+
+	uint16_t pad_prev = 0;
+	for (;;) {
+		input_poll();
+		if (rom_loaded) sav_poll();
+		POST = 0x80 | ((millis() >> 9) & 0x3F);
+		if (input_take_menu_toggle()) { if (osd_visible()) menu_close(); else menu_open(); }
+		if (input_take_reset()) console_reset();
+		if (osd_visible()) {
+			joy_menu_poll();
+			int k; while ((k = input_menu_key())) menu_key(k);
+			static uint32_t scroll_next;
+			if (scroll_on && osd_visible() && (int32_t)(millis() - scroll_next) >= 0) {
+				scroll_next = millis() + 220;
+				scroll_t++;
+				draw_menu();
+			}
+		}
+		uint16_t p = input_pad();
+		if (p != pad_prev) { pad_prev = p; core_write(); }
+	}
+}
