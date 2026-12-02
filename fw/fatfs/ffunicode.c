@@ -10777,6 +10777,26 @@ WCHAR ff_oem2uni (	/* Returns Unicode character in UTF-16, zero on error */
 /* API: Unicode Up-case Conversion                                        */
 /*------------------------------------------------------------------------*/
 
+#ifndef FF_FULL_WTOUPPER
+/* SNESNext: a small up-case conversion in place of FatFs's full Unicode
+   tables (about 850 bytes), to make room in the 40 KB firmware RAM.  It
+   covers ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic and full-width
+   Latin; anything else is left as it is, which only matters when the same
+   long name is written in two different cases. */
+DWORD ff_wtoupper (DWORD uni)
+{
+	if (uni < 0x80) return (uni >= 'a' && uni <= 'z') ? uni - 0x20 : uni;
+	if (uni >= 0xE0 && uni <= 0xFE && uni != 0xF7) return uni - 0x20;
+	if (uni == 0xFF) return 0x178;
+	if ((uni >= 0x100 && uni <= 0x137) || (uni >= 0x14A && uni <= 0x177)) return uni & ~1UL;
+	if ((uni >= 0x139 && uni <= 0x148) || (uni >= 0x179 && uni <= 0x17E)) return (uni & 1) ? uni : uni - 1;
+	if (uni >= 0x3B1 && uni <= 0x3CB && uni != 0x3C2) return uni - 0x20;
+	if (uni >= 0x430 && uni <= 0x44F) return uni - 0x20;
+	if (uni >= 0x450 && uni <= 0x45F) return uni - 0x50;
+	if (uni >= 0xFF41 && uni <= 0xFF5A) return uni - 0x20;
+	return uni;
+}
+#else
 DWORD ff_wtoupper (	/* Returns up-converted code point */
 	DWORD uni		/* Unicode code point to be up-converted */
 )
@@ -10904,5 +10924,6 @@ DWORD ff_wtoupper (	/* Returns up-converted code point */
 
 	return uni;
 }
+#endif
 
 #endif /* #if FF_USE_LFN */

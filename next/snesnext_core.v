@@ -56,6 +56,11 @@ module snesnext_core #(
 	output        sd_mosi,
 	input         sd_miso,
 
+	// configuration flash on the same SPI engine (SPI_CTRL bit 2)
+	output        flash_cs_n,
+	output        flash_sel,
+	input         flash_miso,
+
 	// PS/2
 	input   [1:0] ps2_clk_in,
 	input   [1:0] ps2_dat_in,
@@ -118,9 +123,11 @@ reg         bsram_dirty = 0;
 reg [2:0] btn_s1 = 0, btn_s2 = 0;
 always @(posedge clk_sys) begin btn_s1 <= ~buttons_n; btn_s2 <= btn_s1; end
 
-wire soc_sd_cs_n, soc_sd_card;
-assign sd_cs_n  = soc_sd_cs_n |  soc_sd_card;
-assign sd_cs1_n = soc_sd_cs_n | ~soc_sd_card;
+wire soc_sd_cs_n, soc_sd_card, soc_flash;
+assign sd_cs_n    = soc_sd_cs_n |  soc_sd_card | soc_flash;
+assign sd_cs1_n   = soc_sd_cs_n | ~soc_sd_card | soc_flash;
+assign flash_cs_n = soc_sd_cs_n | ~soc_flash;
+assign flash_sel  = soc_flash;
 
 localparam FW_WORDS = 10240;    // 40 KB, 10 block RAMs (fw_a.hex ... fw_j.hex)
 host_soc #(
@@ -142,9 +149,10 @@ host_soc #(
 	.kbd_mouse_data(), .kbd_mouse_type(), .kbd_mouse_level(), .mouse_buttons(),
 	.sd_cs_n      (soc_sd_cs_n),
 	.sd_card      (soc_sd_card),
+	.sd_flash     (soc_flash),
 	.sd_sclk      (sd_sclk),
 	.sd_mosi      (sd_mosi),
-	.sd_miso      (sd_miso),
+	.sd_miso      (soc_flash ? flash_miso : sd_miso),
 	.ps2_clk_in   (ps2_clk_in),
 	.ps2_dat_in   (ps2_dat_in),
 	.ps2_clk_low  (ps2_clk_low),

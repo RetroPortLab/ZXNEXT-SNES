@@ -43,6 +43,7 @@ module host_soc #(
 	// SD card (SPI)
 	output reg        sd_cs_n = 1,
 	output reg        sd_card = 0,       // which SD card sd_cs_n selects: 0 = SD0, 1 = SD1
+	output reg        sd_flash = 0,      // 1: sd_cs_n selects the configuration flash instead (read only use)
 	output reg        sd_sclk = 0,
 	output reg        sd_mosi = 1,
 	input             sd_miso,
@@ -373,7 +374,7 @@ always @(posedge clk) begin
 				           spi_sr <= mem_wdata[7:0]; sd_mosi <= mem_wdata[7];
 				           spi_bits <= 0; spi_cnt <= 0; spi_busy <= 1;
 				       end
-				6'h03: begin sd_cs_n <= mem_wdata[0]; sd_card <= mem_wdata[1]; spi_div <= mem_wdata[15:8]; end
+				6'h03: begin sd_cs_n <= mem_wdata[0]; sd_card <= mem_wdata[1]; sd_flash <= mem_wdata[2]; spi_div <= mem_wdata[15:8]; end
 				6'h08: begin
 				           kbd_mouse_data  <= mem_wdata[7:0];
 				           kbd_mouse_type  <= mem_wdata[9:8];

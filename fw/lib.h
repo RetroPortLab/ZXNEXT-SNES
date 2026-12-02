@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdarg.h>
 
 #define PATH_LEN 288   // a folder (up to 128) + a long file name (up to 128)
 
@@ -27,7 +28,14 @@ static inline int toupper(int c) { return (c >= 'a' && c <= 'z') ? c - 32 : c; }
 // the CD32 save memory being loaded or written
 extern uint8_t scratch[3072];
 
+// debug text out of the UART (joystick port pin 7): only in a firmware built
+// with "make EXTRA=-DUART_DEBUG", to keep the room for the menu's features
+#ifdef UART_DEBUG
 void printf_(const char *fmt, ...);
+#else
+#define printf_(...) ((void)0)
+#endif
 void snprintf_(char *dst, size_t n, const char *fmt, ...);
+void vsnprintf_(char *dst, size_t n, const char *fmt, va_list ap);
 
 #endif

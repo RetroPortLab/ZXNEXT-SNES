@@ -79,7 +79,7 @@ void strlcat_(char *d, const char *s, size_t n)
 	if (l < n) strlcpy_(d + l, s, n - l);
 }
 
-uint8_t scratch[3072];
+uint8_t scratch[3072] __attribute__((aligned(4)));
 
 void delay_ms(uint32_t ms)
 {
@@ -125,6 +125,7 @@ static void vformat(void (*put)(char, void *), void *ctx, const char *fmt, va_li
 	}
 }
 
+#ifdef UART_DEBUG
 static void uart_put(char c, void *ctx)
 {
 	(void)ctx;
@@ -139,12 +140,20 @@ void printf_(const char *fmt, ...)
 	vformat(uart_put, 0, fmt, ap);
 	va_end(ap);
 }
+#endif
 
 struct sbuf { char *p; size_t left; };
 static void buf_put(char c, void *ctx)
 {
 	struct sbuf *b = ctx;
 	if (b->left > 1) { *b->p++ = c; b->left--; }
+}
+
+void vsnprintf_(char *dst, size_t n, const char *fmt, va_list ap)
+{
+	struct sbuf b = { dst, n };
+	vformat(buf_put, &b, fmt, ap);
+	if (n) *b.p = 0;
 }
 
 void snprintf_(char *dst, size_t n, const char *fmt, ...)

@@ -9,8 +9,9 @@
 #include "icons.h"
 #include "input.h"
 #include "fatfs/ff.h"
+#include "flash.h"
 
-#define VERSION "SNESNext 0.3"
+#define VERSION "SNESNext 0.4"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -61,26 +62,29 @@ static int atoi_(const char *v) { int n = 0; while (*v >= '0' && *v <= '9') n = 
 
 static void cfg_save(void)
 {
-	FIL f; UINT n; char line[PATH_LEN + 16];
+	// the line buffer lives in the shared scratch buffer (clear of the save
+	// RAM writer's first 256 bytes and the flash test's result lines)
+	FIL f; UINT n; char *line = (char *)scratch + 2048;
+	const size_t LINE = PATH_LEN + 16;
 	f_mkdir("/snes");
 	if (f_open(&f, cfg_name(), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
-	snprintf_(line, sizeof(line), "rom=%s\n", rom_path);           f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "mdpad=%u\n", mdpad);            f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "joyswap=%u\n", joyswap);        f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "region=%s\n", region == 1 ? "ntsc" : region == 2 ? "pal" : "auto"); f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "blend=%u\n", blend);            f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "scanlines=%u\n", scanlines);    f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "force256=%u\naspect=%s\n", force256, aspect43 ? "4:3" : "sharp"); f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "hdmi_audio=%u\n", hdmi_audio);  f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "hdmi_video=%s\n", hdmi720 ? "720p" : "480p"); f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "vga=%s\n", vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto"); f_write(&f, line, strlen(line), &n);
-	snprintf_(line, sizeof(line), "autoload=%u\n", autoload);      f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "rom=%s\n", rom_path);           f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "mdpad=%u\n", mdpad);            f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "joyswap=%u\n", joyswap);        f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "region=%s\n", region == 1 ? "ntsc" : region == 2 ? "pal" : "auto"); f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "blend=%u\n", blend);            f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "scanlines=%u\n", scanlines);    f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "force256=%u\naspect=%s\n", force256, aspect43 ? "4:3" : "sharp"); f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "hdmi_audio=%u\n", hdmi_audio);  f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "hdmi_video=%s\n", hdmi720 ? "720p" : "480p"); f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "vga=%s\n", vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto"); f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "autoload=%u\n", autoload);      f_write(&f, line, strlen(line), &n);
 	f_close(&f);
 }
 
 // The Next's own video setting (NextZXOS keeps it): scandoubler=0 is 15 kHz
 // RGB for SCART, 1 is 31 kHz VGA
-static void next_cfg_load(void)
+static __attribute__((noinline)) void next_cfg_load(void)
 {
 	FIL f; UINT n;
 	if (f_open(&f, "0:/machines/next/config.ini", FA_READ) != FR_OK &&
@@ -103,7 +107,7 @@ static void next_cfg_load(void)
 	printf_("next: config.ini %s\n", next_rgb < 0 ? "has no scandoubler line" : next_rgb ? "RGB 15 kHz" : "VGA/HDMI 31 kHz");
 }
 
-static void cfg_load(void)
+static __attribute__((noinline)) void cfg_load(void)
 {
 	FIL f; UINT n;
 	if (f_open(&f, cfg_name(), FA_READ) != FR_OK) return;
@@ -179,7 +183,7 @@ static char status_msg[34];
 static char sav_path[PATH_LEN];
 static uint32_t sav_size;
 
-static void sav_load(const char *rom)
+static __attribute__((noinline)) void sav_load(const char *rom)
 {
 	FIL f; UINT n;
 	strlcpy_(sav_path, rom, sizeof(sav_path));
@@ -273,7 +277,7 @@ static int score_header(uint32_t addr, uint8_t *h)
 }
 
 // fills type (map_ctrl), romsz, ramsz, pal; 0 = no usable header
-static int detect(FIL *f, uint32_t skip, uint32_t size, uint8_t *type, uint8_t *romsz, uint8_t *ramsz, uint8_t *pal, uint8_t *chip, const char **why)
+static __attribute__((noinline)) int detect(FIL *f, uint32_t skip, uint32_t size, uint8_t *type, uint8_t *romsz, uint8_t *ramsz, uint8_t *pal, uint8_t *chip, const char **why)
 {
 	uint8_t hl[64], hh[64], hx[64], *h;
 	hf = f; h_skip = skip; h_size = size;
@@ -503,7 +507,7 @@ static void scan_dir(void)
 }
 
 // ------------------------------------------------------------ menu
-enum { M_MAIN, M_FILES, M_OPTS };
+enum { M_MAIN, M_FILES, M_OPTS, M_FLASH };
 enum { MI_LOAD, MI_RESET, MI_MDPAD, MI_SWAP, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
 static int menu_mode, menu_sel, menu_top;
 
@@ -579,6 +583,11 @@ static void draw_menu(void)
 		else if (menu_sel >= MI_MDPAD && menu_sel <= MI_AUTO) draw_footer("\x1e \x1f change   Esc close", 0);
 		else draw_footer("Enter select   Esc close", 0);
 	}
+	else if (menu_mode == M_FLASH) {
+		draw_title("Flash test");
+		for (int i = 0; i < flash_nlines; i++) osd_print(1 + i, flash_lines[i], 0);
+		draw_footer("Read only.  Esc back", 0);
+	}
 	else {
 		draw_title("Choose a game");
 		for (int i = 0; i < 13; i++) {
@@ -633,10 +642,15 @@ static void open_files(void)
 		if (rom_path[0] && !strcmp(file_names[i], basename_(rom_path))) { menu_sel = i; menu_top = i > 6 ? i - 6 : 0; }
 }
 
-static void menu_key(int k)
+static void flash_progress(const char *msg) { draw_footer(msg, 0); osd_update(); }
+
+static __attribute__((noinline)) void menu_key(int k)
 {
 	scroll_t = 0;
-	if (menu_mode == M_MAIN) {
+	if (menu_mode == M_FLASH) {
+		if (k == MK_ESC || k == MK_BACK || k == MK_ENTER) { menu_mode = M_MAIN; menu_sel = MI_LOAD; }
+	}
+	else if (menu_mode == M_MAIN) {
 		int d = k == MK_LEFT ? -1 : 1;
 		switch (k) {
 		case MK_UP:   menu_sel = (menu_sel + MAIN_ITEMS - 1) % MAIN_ITEMS;
@@ -644,6 +658,11 @@ static void menu_key(int k)
 		case MK_DOWN: menu_sel = (menu_sel + 1) % MAIN_ITEMS;
 		              if (menu_sel == MI_ASPECT && !hdmi720) menu_sel++; break;
 		case MK_ESC: case MK_BACK: menu_close(); return;
+		case 'f':     // the read-only flash test (hidden: press F in the menu)
+			menu_mode = M_FLASH; flash_nlines = 0;
+			draw_menu(); flash_progress("Reading the flash...");
+			flash_test(flash_progress);
+			break;
 		case MK_LEFT: case MK_RIGHT: case MK_ENTER:
 			switch (menu_sel) {
 			case MI_LOAD:  if (k == MK_ENTER || k == MK_RIGHT) open_files(); break;
@@ -728,6 +747,19 @@ static void joy_menu_poll(void)
 }
 
 // ------------------------------------------------------------ main
+// the card with /snes becomes the default drive (its own function, so main's
+// stack frame doesn't keep the FILINFO for good)
+static __attribute__((noinline)) void pick_home_card(void)
+{
+	FILINFO fi;
+	int has0 = card_ok[0] && f_stat("0:/snes", &fi) == FR_OK;
+	int has1 = card_ok[1] && f_stat("1:/snes", &fi) == FR_OK;
+	home_card = (!has0 && has1) || (!card_ok[0] && card_ok[1]);
+	f_chdrive(home_card ? "1:" : "0:");
+	printf_("sd: SD0 %s, SD1 %s; /snes on SD%d\n", card_ok[0] ? (has0 ? "with /snes" : "mounted") : "none",
+	        card_ok[1] ? (has1 ? "with /snes" : "mounted") : "none", home_card);
+}
+
 int main(void)
 {
 	POST = 0x01;
@@ -743,15 +775,7 @@ int main(void)
 	}
 	card_ok[1] = f_mount(&fs[1], "1:", 1) == FR_OK;
 	sd_mounted = card_ok[0] | card_ok[1];
-	{
-		FILINFO fi;
-		int has0 = card_ok[0] && f_stat("0:/snes", &fi) == FR_OK;
-		int has1 = card_ok[1] && f_stat("1:/snes", &fi) == FR_OK;
-		home_card = (!has0 && has1) || (!card_ok[0] && card_ok[1]);
-		f_chdrive(home_card ? "1:" : "0:");
-		printf_("sd: SD0 %s, SD1 %s; /snes on SD%d\n", card_ok[0] ? (has0 ? "with /snes" : "mounted") : "none",
-		        card_ok[1] ? (has1 ? "with /snes" : "mounted") : "none", home_card);
-	}
+	pick_home_card();
 	POST = sd_mounted ? 0x02 : 0x42;
 	if (sd_mounted) { next_cfg_load(); cfg_load(); }
 	set_video();

@@ -29,8 +29,8 @@ set_clock_groups -logically_exclusive \
 
 # asynchronous inputs and slow outputs; the SRAM gets two clocks (47 ns)
 # per access edge from the controller's state machine
-set_false_path -from [get_ports {btn_* joyp* keyb_col_i* ps2_* sd_miso_i}]
-set_false_path -to   [get_ports {keyb_row_o* joysel_o joyp7_o audio* rgb_* hsync_o vsync_o vgaclk* ps2_* sd_* esp_* bus_int_n_o flash_cs_n_o}]
+set_false_path -from [get_ports {btn_* joyp* keyb_col_i* ps2_* sd_miso_i flash_miso_i}]
+set_false_path -to   [get_ports {keyb_row_o* joysel_o joyp7_o audio* rgb_* hsync_o vsync_o vgaclk* ps2_* sd_* esp_* bus_int_n_o flash_*_o}]
 set_false_path -to   [get_ports {ram_*}]
 set_false_path -from [get_ports {ram_data_io*}]
 
@@ -63,6 +63,15 @@ set_property PACKAGE_PIN V12 [get_ports esp_tx_o]
 set_property IOSTANDARD LVCMOS33 [get_ports esp_tx_o]
 set_property PACKAGE_PIN L13 [get_ports flash_cs_n_o]
 set_property IOSTANDARD LVCMOS33 [get_ports flash_cs_n_o]
+# the rest of the configuration flash (CSG324 bank 14 dual-purpose pins)
+set_property PACKAGE_PIN K17 [get_ports flash_mosi_o]
+set_property IOSTANDARD LVCMOS33 [get_ports flash_mosi_o]
+set_property PACKAGE_PIN K18 [get_ports flash_miso_i]
+set_property IOSTANDARD LVCMOS33 [get_ports flash_miso_i]
+set_property PACKAGE_PIN L14 [get_ports flash_wp_n_o]
+set_property IOSTANDARD LVCMOS33 [get_ports flash_wp_n_o]
+set_property PACKAGE_PIN M14 [get_ports flash_hold_n_o]
+set_property IOSTANDARD LVCMOS33 [get_ports flash_hold_n_o]
 set_property PACKAGE_PIN E6 [get_ports {hdmi_p_o[0]}]
 set_property IOSTANDARD TMDS_33 [get_ports {hdmi_p_o[0]}]
 set_property PACKAGE_PIN H14 [get_ports {hdmi_p_o[1]}]

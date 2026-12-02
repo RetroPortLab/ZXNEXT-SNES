@@ -75,14 +75,32 @@ module snesnext_top
 	output        esp_tx_o,
 	output        esp_cts_n_o,
 	output        bus_int_n_o,
-	output        flash_cs_n_o
+	output        flash_cs_n_o,
+	output        flash_mosi_o,     // D00
+	input         flash_miso_i,     // D01
+	output        flash_wp_n_o,     // D02: held low (write protect)
+	output        flash_hold_n_o    // D03: held high
 );
 
 assign audioint_o   = 1'b0;
 assign esp_tx_o     = 1'b1;
 assign esp_cts_n_o  = 1'b1;
 assign bus_int_n_o  = 1'b1;
-assign flash_cs_n_o = 1'b1;
+wire   flash_cs_n, flash_sel;
+assign flash_cs_n_o   = flash_cs_n;
+assign flash_mosi_o   = sd_mosi_o;
+assign flash_wp_n_o   = 1'b0;
+assign flash_hold_n_o = 1'b1;
+
+// the flash clock is the FPGA's CCLK pin, reached through STARTUPE2; it only
+// runs while the firmware has the flash selected (SPI_CTRL bit 2)
+STARTUPE2 #(.PROG_USR("FALSE"), .SIM_CCLK_FREQ(0.0)) startup
+(
+	.CFGCLK(), .CFGMCLK(), .EOS(), .PREQ(),
+	.CLK(1'b0), .GSR(1'b0), .GTS(1'b0), .KEYCLEARB(1'b1), .PACK(1'b0),
+	.USRCCLKO(sd_sclk_o & flash_sel), .USRCCLKTS(1'b0),
+	.USRDONEO(1'b1), .USRDONETS(1'b1)
+);
 
 // ------------------------------------------------------------------ clocks
 wire  [7:0] misc;
@@ -152,6 +170,9 @@ snesnext_core core
 	.sd_sclk     (sd_sclk_o),
 	.sd_mosi     (sd_mosi_o),
 	.sd_miso     (sd_miso_i),
+	.flash_cs_n  (flash_cs_n),
+	.flash_sel   (flash_sel),
+	.flash_miso  (flash_miso_i),
 	.ps2_clk_in  ({ps2_pin6_io, ps2_clk_io}),
 	.ps2_dat_in  ({ps2_pin2_io, ps2_data_io}),
 	.ps2_clk_low (ps2_clk_low),
