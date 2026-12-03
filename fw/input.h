@@ -14,6 +14,7 @@ void input_release_all(void);
 int  input_menu_key(void);
 void input_menu_push(int k);
 int  input_take_menu_toggle(void);
+void input_menu_toggle(void);                    // as the menu key does (Start + Z on a pad)
 int  input_take_reset(void);
 void input_capture(int on);                      // menu: deliver the next key as MK_KEY | code
 uint16_t input_pad(void);                         // keyboard pad 1, core_cfg[31:24] layout

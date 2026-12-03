@@ -34,6 +34,7 @@
 #define JOY_RAW     REG(0x1A)   // same layout, 1 = pressed (Minimig _joy bit order)
 #define VIDEO       REG(0x1B)   // [1:0] scanlines, [2] HDMI fit, [8:3] HDMI crop start, [9] status boxes
 #define SPI_BURST   REG(0x18)   // write: receive N bytes (0xFF out); read: next 32-bit word, first byte in [7:0]
+#define SPI_CRC     REG(0x1F)   // read: [0] the last burst (data + its 2 CRC bytes) failed CRC16
 
 #define AKCS_CMD 0x1
 #define AKCS_SEC 0x3
@@ -48,6 +49,7 @@
 #define JOY_RAW     REG(0x1A)   // same layout, 1 = pressed (Minimig _joy bit order)
 #define VIDEO       REG(0x1B)   // [1:0] scanlines, [2] HDMI fit, [8:3] HDMI crop start, [9] status boxes
 #define SPI_BURST   REG(0x18)   // write: receive N bytes (0xFF out); read: next 32-bit word, first byte in [7:0]
+#define SPI_CRC     REG(0x1F)   // read: [0] the last burst (data + its 2 CRC bytes) failed CRC16
 
 #define HOST_UIO  1
 #define HOST_FPGA 2

@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.10"
+#define VERSION "SNESNext 0.11"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -40,7 +40,8 @@ static int home_card;            // the card with /snes: the default drive
 
 // ------------------------------------------------------------ settings
 static char rom_path[PATH_LEN] = "";
-static uint8_t mdpad;            // scan Mega Drive pads
+static uint8_t pads_hold;        // pads kept from the console: menu just closed, or Start + Z, until every button is up
+static uint8_t mdpad = 1;            // scan Mega Drive pads
 static uint8_t joyswap;          // player 1 on the Next's left port
 static uint8_t region;           // 0 as the cartridge says, 1 NTSC, 2 PAL
 static uint8_t blend;            // hires colour blending
@@ -69,7 +70,7 @@ static void cfg_save(void)
 	f_mkdir("/snes");
 	if (f_open(&f, cfg_name(), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
 	snprintf_(line, LINE, "rom=%s\n", rom_path);           f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "mdpad=%u\n", mdpad);            f_write(&f, line, strlen(line), &n);
+	snprintf_(line, LINE, "mdpads=%u\n", mdpad);            f_write(&f, line, strlen(line), &n);
 	snprintf_(line, LINE, "joyswap=%u\n", joyswap);        f_write(&f, line, strlen(line), &n);
 	snprintf_(line, LINE, "region=%s\n", region == 1 ? "ntsc" : region == 2 ? "pal" : "auto"); f_write(&f, line, strlen(line), &n);
 	snprintf_(line, LINE, "blend=%u\n", blend);            f_write(&f, line, strlen(line), &n);
@@ -122,7 +123,7 @@ static __attribute__((noinline)) void cfg_load(void)
 		if (v) {
 			*v++ = 0;
 			if (!strcmp(l, "rom")) strlcpy_(rom_path, v, sizeof(rom_path));
-			else if (!strcmp(l, "mdpad")) mdpad = v[0] == '1';
+			else if (!strcmp(l, "mdpads")) mdpad = v[0] == '1';
 			else if (!strcmp(l, "joyswap")) joyswap = v[0] == '1';
 			else if (!strcmp(l, "region")) region = !strcmp(v, "ntsc") ? 1 : !strcmp(v, "pal") ? 2 : 0;
 			else if (!strcmp(l, "blend")) blend = v[0] == '1';
@@ -154,7 +155,7 @@ static void core_write(void)
 	if (joyswap)  c |= CC_SWAP;
 	if (blend)    c |= CC_BLEND;
 	if (region == 2 || (region == 0 && rom_pal)) c |= CC_PAL;
-	if (osd_visible()) c |= CC_PADS_OFF;
+	if (osd_visible() || pads_hold) c |= CC_PADS_OFF;
 	cfg_shadow = c;
 	CORE_CFG = c;
 	KEY_PAD = osd_visible() ? 0 : input_pad();
@@ -650,7 +651,7 @@ static void menu_open(void)
 	draw_menu();
 }
 
-static void menu_close(void) { osd_show(0); core_write(); }
+static void menu_close(void) { osd_show(0); pads_hold = 1; core_write(); }
 
 static void open_files(void)
 {
@@ -776,6 +777,21 @@ static __attribute__((noinline)) void pick_home_card(void)
 	        card_ok[1] ? (has1 ? "with /snes" : "mounted") : "none", home_card);
 }
 
+// Start + Z on a 6-button Mega Drive pad (either port, with "Mega Drive pads"
+// on) opens and closes the menu.  The console sees no pad while the menu is
+// open, nor afterwards until every button is up, so the press that closes the
+// menu does nothing in the game.
+static void pad_menu_poll(void)
+{
+	static uint8_t was;
+	uint32_t r = JOY_RAW;
+	r = (r | (r >> 11)) & 0x7FF;         // {start, A, X, Y, Z, fire 2, fire 1, up, down, left, right}
+	uint8_t on = (r & 0x440) == 0x440;   // Start and Z
+	if (on && !was) { input_menu_toggle(); pads_hold = 1; core_write(); }
+	was = on;
+	if (pads_hold && !osd_visible() && !r) { pads_hold = 0; core_write(); }
+}
+
 int main(void)
 {
 	POST = 0x01;
@@ -808,6 +824,7 @@ int main(void)
 		input_poll();
 		if (rom_loaded) sav_poll();
 		POST = 0x80 | ((millis() >> 9) & 0x3F);
+		pad_menu_poll();
 		if (input_take_menu_toggle()) { if (osd_visible()) menu_close(); else menu_open(); }
 		if (input_take_reset()) console_reset();
 		if (osd_visible()) {

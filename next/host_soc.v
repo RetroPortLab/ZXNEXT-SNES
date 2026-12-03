@@ -266,6 +266,9 @@ reg  [9:0] burst_n = 0;          // bytes still to clock
 reg  [1:0] bidx = 0;
 reg [31:0] bacc = 0, bout = 0;
 reg        bout_v = 0, bpend = 0;
+// CRC16 (CCITT, as SD data blocks carry) over every bit of the burst: a block
+// received whole with its two CRC bytes leaves 0
+reg [15:0] bcrc = 0;
 
 // ---------------------------------------------------------------- UART (115200 8N1)
 reg  [9:0] uart_sr = 10'h3FF;
@@ -323,6 +326,7 @@ always @(posedge clk) begin
 			if (!sd_sclk) begin
 				sd_sclk <= 1;
 				spi_sr  <= {spi_sr[6:0], sd_miso};
+				if (bpend) bcrc <= {bcrc[14:0], 1'b0} ^ ((bcrc[15] ^ sd_miso) ? 16'h1021 : 16'h0000);
 			end
 			else begin
 				sd_sclk <= 0;
@@ -407,7 +411,7 @@ always @(posedge clk) begin
 				6'h0F: {tst_fast, tst_addr} <= {mem_wdata[24], mem_wdata[23:1]};   // byte address, [24] fast block
 				6'h10: begin tst_wdata <= mem_wdata[15:0]; tst_we <= 1; tst_req_t <= ~tst_req_t; end
 				6'h11: begin tst_we <= 0; tst_req_t <= ~tst_req_t; end
-				6'h18: begin burst_n <= mem_wdata[9:0]; bidx <= 0; bout_v <= 0; end
+				6'h18: begin burst_n <= mem_wdata[9:0]; bidx <= 0; bout_v <= 0; bcrc <= 0; end
 				6'h19: joy_mask <= mem_wdata[21:0];
 				6'h1B: video_cfg <= mem_wdata[15:0];
 				6'h1C: core_cfg <= mem_wdata;
@@ -448,6 +452,7 @@ always @(posedge clk) begin
 				6'h15: mem_rdata_io <= {25'd0, ak_status};
 				6'h18: begin mem_rdata_io <= bout; bout_v <= 0; end
 				6'h1A: mem_rdata_io <= {10'd0, joy_raw};
+				6'h1F: mem_rdata_io <= {31'd0, |bcrc};          // 1 = the last burst failed its CRC
 				6'h1C: mem_rdata_io <= core_cfg;
 				6'h1D: mem_rdata_io <= core_status;
 				6'h1E: mem_rdata_io <= core_status2;

@@ -2,7 +2,12 @@
 
 SNESNext turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.10.
+version 0.11.
+
+**New in 0.11:** fussy SD cards (retries, a CRC check on what is read, and an
+automatic slower clock for a card that fails); **Start + Z** on a 6-button Mega Drive
+pad opens and closes the menu; "Mega Drive pads" is on by default, so wireless
+receivers such as the 8BitDo M30 2.4G work as plugged in; and the Next's cores screen shows the version after the core's name.
 
 | | |
 | --- | --- |

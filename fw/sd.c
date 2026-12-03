@@ -10,6 +10,7 @@ static int card;          // the card this transfer is for
 static int hc[2];         // 1 = SDHC/SDXC (block addressing)
 static int ok_[2];
 static uint32_t spi_ctrl_div = 53, div_[2] = {53, 53};
+static uint32_t fast_div[2] = {1, 1};   // after start-up: 1 = full speed, 3 = half, 7 = a quarter (fussy cards)
 #define sd_hc hc[card]
 
 static inline uint8_t xfer(uint8_t b)
@@ -20,13 +21,23 @@ static inline uint8_t xfer(uint8_t b)
 	return (uint8_t)SPI_DATA;
 }
 
-static void cs(int sel) { SPI_CTRL = (spi_ctrl_div << 8) | ((uint32_t)card << 1) | (sel ? 0 : 1); }
+// deselecting clocks one more byte so the card lets go of MISO (both cards share it)
+static void cs(int sel) { SPI_CTRL = (spi_ctrl_div << 8) | ((uint32_t)card << 1) | (sel ? 0 : 1); if (!sel) xfer(0xFF); }
 static void use(int c) { card = c; spi_ctrl_div = div_[c]; }
+
+// a card still busy (finishing a write) holds MISO low: wait for 0xFF
+static int wait_ready(uint32_t ms)
+{
+	uint32_t t = millis();
+	do { if (xfer(0xFF) == 0xFF) return 1; } while (millis() - t < ms);
+	return 0;
+}
 
 static uint8_t cmd(uint8_t c, uint32_t arg)
 {
 	uint8_t crc = (c == 0) ? 0x95 : (c == 8) ? 0x87 : 0x01, r;
-	xfer(0xFF);
+	if (c == 0) xfer(0xFF);
+	else if (!wait_ready(500)) return 0xFF;
 	xfer(0x40 | c);
 	xfer(arg >> 24); xfer(arg >> 16); xfer(arg >> 8); xfer(arg);
 	xfer(crc);
@@ -42,10 +53,11 @@ static int sd_init(int c)
 	ok_[c] = 0;
 	spi_ctrl_div = 53;                 // 42.9 MHz / 108 = ~400 kHz
 	cs(0);
-	for (int i = 0; i < 12; i++) xfer(0xFF);
+	delay_ms(10);                      // some cards want time after power-up / a mode change
+	for (int i = 0; i < 20; i++) xfer(0xFF);
 	cs(1);
 	uint8_t r = 0xFF;
-	for (int i = 0; i < 20 && r != 1; i++) r = cmd(0, 0);
+	for (int i = 0; i < 20 && r != 1; i++) { r = cmd(0, 0); if (r != 1) { cs(0); delay_ms(2); cs(1); } }
 	if (r != 1) { cs(0); div_[c] = 53; return 0; }
 
 	int v2 = 0;
@@ -54,7 +66,7 @@ static int sd_init(int c)
 		v2 = (b[2] == 1 && b[3] == 0xAA);
 	}
 	uint32_t t = millis();
-	do { r = acmd(41, v2 ? 0x40000000 : 0); } while (r != 0 && millis() - t < 1000);
+	do { r = acmd(41, v2 ? 0x40000000 : 0); } while (r != 0 && millis() - t < 2000);   // slow cards take over 1 s
 	if (r != 0) { cs(0); div_[c] = 53; return 0; }
 
 	sd_hc = 0;
@@ -64,7 +76,7 @@ static int sd_init(int c)
 	}
 	if (!sd_hc) cmd(16, 512);
 	cs(0);
-	spi_ctrl_div = div_[c] = 1;        // 42.9 / 4 = 10.7 MHz
+	spi_ctrl_div = div_[c] = fast_div[c];   // 42.9 / 4 = 10.7 MHz, slower for fussy cards
 	ok_[c] = 1;
 	return 1;
 }
@@ -76,8 +88,10 @@ static int wait_token(void)
 	return r == 0xFE;
 }
 
-// a 512-byte data block plus CRC through the hardware burst receiver
-static void rx_block(uint8_t *buf)
+// a 512-byte data block plus CRC through the hardware burst receiver, which
+// also checks the CRC: 0 = the data arrived damaged (a card or wiring that
+// can't keep up with the clock), so the caller retries and slows down
+static int rx_block(uint8_t *buf)
 {
 	SPI_BURST = 514;
 	if (((uint32_t)buf & 3) == 0) {
@@ -89,15 +103,16 @@ static void rx_block(uint8_t *buf)
 		buf[i] = v; buf[i + 1] = v >> 8; buf[i + 2] = v >> 16; buf[i + 3] = v >> 24;
 	}
 	(void)SPI_BURST;                  // CRC
+	return !(SPI_CRC & 1);
 }
 
 static int sd_read(uint32_t lba, uint8_t *buf)
 {
 	cs(1);
 	if (cmd(17, sd_hc ? lba : lba << 9) != 0 || !wait_token()) { cs(0); return 0; }
-	rx_block(buf);
+	int ok = rx_block(buf);
 	cs(0);
-	return 1;
+	return ok;
 }
 
 // consecutive blocks: one CMD18 stream, ended with CMD12
@@ -107,8 +122,7 @@ static int sd_read_multi(uint32_t lba, uint8_t *buf, uint32_t count)
 	if (cmd(18, sd_hc ? lba : lba << 9) != 0) { cs(0); return 0; }
 	int ok = 1;
 	for (; count; count--, buf += 512) {
-		if (!wait_token()) { ok = 0; break; }
-		rx_block(buf);
+		if (!wait_token() || !rx_block(buf)) { ok = 0; break; }
 	}
 	xfer(0xFF);
 	xfer(0x4C); xfer(0); xfer(0); xfer(0); xfer(0); xfer(0x61);   // CMD12
@@ -146,19 +160,34 @@ DSTATUS disk_initialize(BYTE pdrv)
 	return r ? 0 : STA_NOINIT;
 }
 
+// fussy cards: after two failed tries, start the card again at a slower clock
+// (full speed -> half -> a quarter); it stays there until the next power-up
+static int slow_down(void)
+{
+	int c = card;
+	if (fast_div[c] >= 7) return 0;
+	fast_div[c] = fast_div[c] == 1 ? 3 : 7;
+	printf_("sd: SD%d slowed to 1/%d speed\n", c, fast_div[c] == 3 ? 2 : 4);
+	return sd_init(c);
+}
+
 DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
 {
 	if (pdrv > 1) return RES_PARERR;
 	use(pdrv);
-	if (count > 1) return sd_read_multi(sector, buff, count) ? RES_OK : RES_ERROR;
-	return sd_read(sector, buff) ? RES_OK : RES_ERROR;
+	for (int tries = 1; ; tries++) {
+		if (count > 1 ? sd_read_multi(sector, buff, count) : sd_read(sector, buff)) return RES_OK;
+		if (tries == 6 || ((tries & 1) == 0 && !slow_down())) return RES_ERROR;
+	}
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
 {
 	if (pdrv > 1) return RES_PARERR;
 	use(pdrv);
-	for (; count; count--, sector++, buff += 512) if (!sd_write(sector, buff)) return RES_ERROR;
+	for (; count; count--, sector++, buff += 512)
+		for (int tries = 1; !sd_write(sector, buff); tries++)
+			if (tries == 6 || ((tries & 1) == 0 && !slow_down())) return RES_ERROR;
 	return RES_OK;
 }
 

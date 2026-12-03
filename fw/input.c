@@ -63,6 +63,7 @@ int input_menu_key(void) { if (mq_r == mq_w) return 0; int k = mq[mq_r]; mq_r = 
 static int hotkey_menu;        // set when the menu should toggle
 static int hotkey_reset;
 int input_take_menu_toggle(void) { int r = hotkey_menu; hotkey_menu = 0; return r; }
+void input_menu_toggle(void) { hotkey_menu = 1; }
 int input_take_reset(void)       { int r = hotkey_reset; hotkey_reset = 0; return r; }
 
 // Amiga raw code -> menu key (US layout characters for typing names)

@@ -18,6 +18,22 @@ set name snesnext
 puts "SNESNext: SNES build"
 file mkdir $out
 
+# ---- the Next's cores screen shows the name in core.cfg: keep the firmware
+# version (fw/main.c) on the end of it
+set fh [open $root/fw/main.c r]; set fwsrc [read $fh]; close $fh
+if {[regexp {#define VERSION "SNESNext ([0-9.]+)"} $fwsrc -> fwver]} {
+	set cfgfile $root/sdcard/machines/snes/core.cfg
+	set fh [open $cfgfile r]; fconfigure $fh -translation binary; set cfgtxt [read $fh]; close $fh
+	if {[regexp -line {^name=([^\r\n]*)} $cfgtxt -> corename]} {
+		regsub {\s+[0-9]+(\.[0-9]+)+\s*$} $corename "" corename
+		regsub -line {^name=[^\r\n]*} $cfgtxt "name=$corename $fwver" newtxt
+		if {$newtxt ne $cfgtxt} {
+			set fh [open $cfgfile w]; fconfigure $fh -translation binary; puts -nonewline $fh $newtxt; close $fh
+		}
+		puts "core.cfg: name=$corename $fwver"
+	}
+}
+
 # ---- sources: the SNES and the Super FX (VHDL, from MiSTer's SNES by srg320;
 # chip/GSU/GSU.vhd is MiSTer's file through tools/gsu_port.py)
 set rtl $root/rtl

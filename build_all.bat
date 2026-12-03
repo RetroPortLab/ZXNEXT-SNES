@@ -35,7 +35,7 @@ for %%L in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist "%%L:\TBB
 	if exist "build\snesnext.bit" (
 		if not exist "%%L:\machines\snes\" mkdir "%%L:\machines\snes"
 		copy /y "build\snesnext.bit" "%%L:\machines\snes\core3.bit" >nul && echo   machines\snes\core3.bit
-		if not exist "%%L:\machines\snes\core.cfg" copy /y "..\sdcard\machines\snes\core.cfg" "%%L:\machines\snes\" >nul
+		copy /y "..\sdcard\machines\snes\core.cfg" "%%L:\machines\snes\" >nul
 		if not exist "%%L:\machines\snes\core.nxi" copy /y "..\sdcard\machines\snes\core.nxi" "%%L:\machines\snes\" >nul
 		if not exist "%%L:\snes\" mkdir "%%L:\snes"
 	)
