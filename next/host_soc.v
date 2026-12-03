@@ -239,6 +239,20 @@ always @(posedge clk) begin
 end
 
 // ---------------------------------------------------------------- SPI
+// The flash guard.  Bytes the firmware sends to the configuration flash
+// (sd_flash) are checked before they go: the first after chip select must be
+// one of the commands this core uses, and a program or erase must be for an
+// address from 0x01100000 up (the Next's own firmware and cores, slots 0 to
+// 7, are below it).  Anything else deselects the flash with nothing sent,
+// which makes it drop the command.
+reg  [1:0] fl_n = 0;              // bytes sent since chip select (3: three or more)
+reg        fl_wr = 0;             // the command programs or erases
+wire [7:0] fl_b = mem_wdata[7:0];
+wire       fl_cmd_wr = (fl_b == 8'h12) | (fl_b == 8'h21) | (fl_b == 8'hDC);   // page program, 4 KB erase, 64 KB erase (4-byte address)
+wire       fl_cmd_ok = fl_cmd_wr | (fl_b == 8'h9F) | (fl_b == 8'h05) | (fl_b == 8'h15) | (fl_b == 8'h13) | (fl_b == 8'hFF) |
+                       (fl_b == 8'h06) | (fl_b == 8'h04);                      // ID, status, configuration, read, end continuous mode, write enable / disable
+wire       fl_bad = (fl_n == 2'd0 && !fl_cmd_ok) | (fl_wr && fl_n == 2'd1 && fl_b != 8'h01) | (fl_wr && fl_n == 2'd2 && fl_b < 8'h10);
+
 reg  [7:0] spi_div = 8'd35;        // 28.375 / (2*(35+1)) ~ 394 kHz
 reg  [7:0] spi_cnt = 0;
 reg  [7:0] spi_sr = 0;
@@ -371,10 +385,15 @@ always @(posedge clk) begin
 				6'h00: {io_osd, io_fpga, io_uio} <= mem_wdata[2:0];
 				6'h01: begin io_din <= mem_wdata[15:0]; io_strobe <= 1; hst <= 1; end
 				6'h02: if (!spi_busy) begin
-				           spi_sr <= mem_wdata[7:0]; sd_mosi <= mem_wdata[7];
-				           spi_bits <= 0; spi_cnt <= 0; spi_busy <= 1;
+				           if (sd_flash && !sd_cs_n && fl_bad) sd_cs_n <= 1;    // the guard: deselect, send nothing
+				           else begin
+				               spi_sr <= mem_wdata[7:0]; sd_mosi <= mem_wdata[7];
+				               spi_bits <= 0; spi_cnt <= 0; spi_busy <= 1;
+				               if (fl_n != 2'd3) fl_n <= fl_n + 2'd1;
+				               if (fl_n == 2'd0) fl_wr <= fl_cmd_wr;
+				           end
 				       end
-				6'h03: begin sd_cs_n <= mem_wdata[0]; sd_card <= mem_wdata[1]; sd_flash <= mem_wdata[2]; spi_div <= mem_wdata[15:8]; end
+				6'h03: begin sd_cs_n <= mem_wdata[0]; sd_card <= mem_wdata[1]; sd_flash <= mem_wdata[2]; spi_div <= mem_wdata[15:8]; fl_n <= 0; fl_wr <= 0; end
 				6'h08: begin
 				           kbd_mouse_data  <= mem_wdata[7:0];
 				           kbd_mouse_type  <= mem_wdata[9:8];

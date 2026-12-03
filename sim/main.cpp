@@ -247,6 +247,76 @@ struct HdCap {
 	}
 } hdcap;
 
+// The configuration flash (a Macronix MX25L256): plain SPI commands, the
+// quad I/O read with its continuous ("performance enhance") mode, page
+// program and erases.  It counts what it is asked to do, to check the
+// hardware guard: nothing may be written below 0x01100000.
+struct Flash {
+	std::vector<uint8_t> mem;
+	bool enh = false, wel = false;
+	int wip = 0, psck = 0, pcs = 1;
+	enum { CMD, ADDR1, OUT1, DIN, QADDR, QMODE, QDUMMY, QOUT, IDLE } ph = IDLE;
+	int bits = 0, cnt = 0, obit = 0, onib = 0; uint8_t cmd = 0, pb = 0, cur = 0; uint32_t addr = 0; int abits = 0;
+	std::vector<uint8_t> page; int dbits = 0;
+	int n_prog = 0, n_erase = 0, n_low = 0, n_unknown = 0, n_qread = 0;
+	Flash() : mem(32u << 20, 0xFF) {}
+	uint8_t out1() {
+		if (cmd == 0x9F) { static const uint8_t id[3] = { 0xC2, 0x20, 0x19 }; return id[cnt % 3]; }
+		if (cmd == 0x05) { uint8_t v = 0x40 | (wel ? 2 : 0) | (wip ? 1 : 0); if (wip) wip--; return v; }
+		if (cmd == 0x13) return mem[(addr + cnt) & (mem.size() - 1)];
+		return 0;
+	}
+	void step(Vtb *top) {
+		int cs = top->fl_cs_n, sck = top->fl_sck, io = top->fl_io_o;
+		if (pcs && !cs) { bits = 0; cnt = 0; abits = 0; addr = 0; cmd = 0; page.clear(); dbits = 0; ph = enh ? QADDR : CMD; top->fl_drv = 0; }
+		if (!cs && sck && !psck) {            // rising edge: the flash samples
+			switch (ph) {
+			case CMD:
+				cmd = (cmd << 1) | (io & 1);
+				if (++bits == 8) {
+					if (cmd == 0x9F || cmd == 0x05 || cmd == 0x15) { ph = OUT1; obit = 0; cnt = 0; cur = out1(); }
+					else if (cmd == 0x13 || cmd == 0x12 || cmd == 0x21 || cmd == 0xDC) ph = ADDR1;
+					else if (cmd == 0x06) { wel = true; ph = IDLE; }
+					else if (cmd == 0x04) { wel = false; ph = IDLE; }
+					else if (cmd == 0xEC) { ph = QADDR; cnt = 0; }
+					else if (cmd == 0xFF) ph = IDLE;
+					else { n_unknown++; printf("[flash] COMMAND %02X\n", cmd); ph = IDLE; }
+				}
+				break;
+			case ADDR1:
+				addr = (addr << 1) | (io & 1);
+				if (++abits == 32) { if (cmd == 0x13) { ph = OUT1; obit = 0; cnt = 0; cur = out1(); } else if (cmd == 0x12) ph = DIN; else ph = IDLE; }
+				break;
+			case DIN: { static uint8_t b; b = (b << 1) | (io & 1); if (++dbits % 8 == 0) page.push_back(b); break; }
+			case QADDR: addr = (addr << 4) | (io & 15); if (++cnt == 8) { ph = QMODE; cnt = 0; } break;
+			case QMODE: pb = (pb << 4) | (io & 15); if (++cnt == 2) { enh = ((pb >> 4) == ((~pb) & 15)); ph = QDUMMY; cnt = 0; } break;
+			case QDUMMY: if (++cnt == 4) { ph = QOUT; onib = 0; n_qread++; if (n_qread < 60 || getenv("FLASHLOG")) printf("[flash] quad read %08X = %02X (enhance bits %02X)\n", addr, mem[addr & (mem.size() - 1)], pb); } break;
+			default: break;
+			}
+		}
+		if (!cs && !sck && psck) {            // falling edge: the flash drives
+			if (ph == OUT1) { top->fl_drv = 1; top->fl_out = ((cur >> (7 - obit)) & 1) << 1; if (++obit == 8) { obit = 0; cnt++; cur = out1(); } }
+			else if (ph == QOUT) { uint8_t v = mem[(addr + onib / 2) & (mem.size() - 1)]; top->fl_drv = 2; top->fl_out = (onib & 1) ? (v & 15) : (v >> 4); onib++; }
+		}
+		if (!pcs && cs) {                     // deselected: a program or an erase starts
+			if (cmd == 0x12 && ph == DIN && dbits % 8 == 0 && !page.empty() && wel) {
+				if (addr < 0x01100000) { n_low++; printf("[flash] PROGRAM BELOW THE FLOOR at %08X\n", addr); }
+				for (size_t i = 0; i < page.size(); i++) mem[(addr & ~0xFFu) | ((addr + i) & 0xFF)] &= page[i];
+				n_prog++; wel = false; wip = 2;
+			}
+			else if ((cmd == 0x21 || cmd == 0xDC) && abits == 32 && wel) {
+				uint32_t sz = cmd == 0x21 ? 0x1000 : 0x10000, a0 = addr & ~(sz - 1);
+				if (addr < 0x01100000) { n_low++; printf("[flash] ERASE BELOW THE FLOOR at %08X\n", addr); }
+				for (uint32_t i = 0; i < sz; i++) mem[a0 + i] = 0xFF;
+				printf("[flash] erase %u KB at %08X\n", sz >> 10, a0);
+				n_erase++; wel = false; wip = 3;
+			}
+			top->fl_drv = 0; ph = IDLE;
+		}
+		psck = sck; pcs = cs;
+	}
+};
+
 int main(int argc, char **argv)
 {
 	Verilated::commandArgs(argc, argv);
@@ -259,16 +329,35 @@ int main(int argc, char **argv)
 	top = new Vtb;
 	top->reset = 1; top->clk_sys = 0; top->clk_snes = 0; top->clk_pix = 0; top->clk_vid = 0; top->sd_miso = 1;
 	top->joy_pins = 0x3F; top->keyb_col_n = 0x7F;
+	// FLASHBIT=file: the flash is simulated (clk_fl runs), with that file as
+	// this core's bitstream in slot 8 (from its sync word less 48 bytes)
+	Flash *flash = 0;
+	top->clk_fl = 0; top->fl_drv = 0; top->fl_out = 15;
+	if (getenv("FLASHBIT")) {
+		flash = new Flash;
+		FILE *bf = fopen(getenv("FLASHBIT"), "rb"); if (!bf) { perror("FLASHBIT"); return 2; }
+		std::vector<uint8_t> b(4 << 20); size_t bn = fread(b.data(), 1, b.size(), bf); fclose(bf);
+		size_t so = 0; while (so + 4 < bn && !(b[so] == 0xAA && b[so + 1] == 0x99 && b[so + 2] == 0x55 && b[so + 3] == 0x66)) so++;
+		memcpy(&flash->mem[0x01100000], &b[so - 48], bn - (so - 48));
+		if (getenv("FLASHTAIL")) {       // a ROM whose end (past 64 KB) is in the flash already
+			FILE *rf = fopen(getenv("FLASHTAIL"), "rb"); if (!rf) { perror("FLASHTAIL"); return 2; }
+			fseek(rf, 0x10000, SEEK_SET); size_t rn = fread(&flash->mem[0x01100000 + 0x220000 - 0x40000], 1, 0x40000, rf); fclose(rf);
+			memcpy(&flash->mem[0x01100000 + 0x220000 - 0x41000], "SNESNext ROM end", 16); (void)rn;
+		}
+		if (getenv("FLASHJUNK")) memset(&flash->mem[0x01100000 + 0x220000 - 0x20000], 0x5A, 16);   // something else in the area
+	}
 	top->eval();
 	// time unit: 1/18 of a VCO period: clk_sys 22 x 18, clk_pix 35 x 18,
 	// 720p clock 30.25 x 20/45 x 18 = 242
 	uint64_t t = 0, sys_cycles = 0;
 	int last_frames = 0;
-	uint64_t next_sys = 198, next_pix = 315, next_hd = 121;
+	uint64_t next_sys = 198, next_pix = 315, next_hd = 121, next_fl = flash ? 103 : ~0ull;
 	for (;;) {
 		uint64_t nt = next_sys < next_pix ? next_sys : next_pix;
 		if (next_hd < nt) nt = next_hd;
+		if (next_fl < nt) nt = next_fl;
 		t = nt;
+		if (t == next_fl) { top->clk_fl = !top->clk_fl; next_fl += 103; }
 		bool hd = top->hdmi720;
 		if (t == next_hd) {
 			if (hd) {
@@ -289,6 +378,7 @@ int main(int argc, char **argv)
 		static int pq0, pq1, pq2, pde, pvs;
 		if (t == next_pix) { if (!top->clk_pix) { pq0 = top->tmds0; pq1 = top->tmds1; pq2 = top->tmds2; pde = top->de_tx; pvs = !top->vga_vs; video15.tick(); if (!hd) hdcap.tick(top->de_tx, top->rgb_tx); } top->clk_pix = !top->clk_pix; if (!hd) top->clk_vid = top->clk_pix; next_pix += 315; }
 		top->eval();
+		if (flash) flash->step(top);
 		if (top->clk_sys && t + 198 == next_sys) { if (top->sd_cs_n && top->sd_cs1_n) top->sd_miso = 1; sd.tick(); sd1.tick(); uart.tick(); if (top->pcm_ce) { int v = (int16_t)top->pcm_l; if (v < 0) v = -v; if (v > pcm_max) pcm_max = v; static FILE *af = fopen("audio.raw", "wb"); int16_t sv = (int16_t)top->pcm_l; fwrite(&sv, 2, 1, af); } }
 		if (top->clk_pix && t + 315 == next_pix) { video.tick(); if (!hd) { hdmichk.tick(pq0, pq1, pq2, pde, pvs); hdmi.tick(pq0, pq1, pq2, 0, pde); } }
 		if (video.frames != last_frames) {
@@ -311,6 +401,7 @@ int main(int argc, char **argv)
 		if (sys_cycles / 43182.0 > max_ms) break;
 	}
 	video.save("frame.ppm");
+	if (flash) printf("[flash] %d programs, %d erases, %d quad reads; below the floor %d, unknown commands %d\n", flash->n_prog, flash->n_erase, flash->n_qread, flash->n_low, flash->n_unknown);
 	{ // the cartridge's RAM (SRAM byte 0x3C0000 on), for the Super FX test cartridge
 	  auto rb = [&](uint32_t o) { uint16_t w = top->rootp->tb__DOT__mem[(0x3C0000 + o) >> 1]; return (o & 1) ? w >> 8 : w & 0xFF; };
 	  printf("[tb] cart RAM 0100: %02X %02X %02X %02X %02X %02X  2000: %02X %02X\n", rb(0x100), rb(0x101), rb(0x102), rb(0x103), rb(0x104), rb(0x105), rb(0x2000), rb(0x2001)); }

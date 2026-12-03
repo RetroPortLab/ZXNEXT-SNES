@@ -27,8 +27,13 @@ set_clock_groups -logically_exclusive \
   -group [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT1 clocks/mmcm/CLKOUT2 clocks/mmcm/CLKOUT3}]] \
   -group [get_clocks -of_objects [get_pins {clocks/pll/CLKOUT0 clocks/pll/CLKOUT1}]]
 
-# the flash's quad-read clock meets clk_sys only through toggle synchronisers
-set_clock_groups -asynchronous -group [get_clocks -of_objects [get_pins clocks/pll/CLKOUT2]]
+# The flash's quad-read clock is not related to the others.  It meets clk_sys
+# through toggle synchronisers, and the SNES's clock directly (flash_qread.v
+# play mode): the address is taken at least two of its clocks (24 ns) after
+# the SNES put it out, and the byte is back at least 49 ns before the SNES
+# takes it, so the paths are only bounded.
+set_max_delay -datapath_only 18.0 -from [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT4 clocks/mmcm/CLKOUT6}]] -to [get_clocks -of_objects [get_pins clocks/pll/CLKOUT2]]
+set_max_delay -datapath_only 20.0 -from [get_clocks -of_objects [get_pins clocks/pll/CLKOUT2]] -to [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT4 clocks/mmcm/CLKOUT6}]]
 
 # asynchronous inputs and slow outputs; the SRAM gets two clocks (47 ns)
 # per access edge from the controller's state machine

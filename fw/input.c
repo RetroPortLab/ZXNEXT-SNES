@@ -4,6 +4,7 @@
 #include "lib.h"
 #include "hw.h"
 #include "input.h"
+#include "flash.h"
 #include "osd.h"
 
 // ------------------------------------------------------------ Amiga side
@@ -352,7 +353,7 @@ static void buttons_poll(void)
 	if (pressed & BTN_DRIVE) hotkey_menu = 1;
 	if (pressed & BTN_NMI)   hotkey_reset = 1;
 	if (pressed & BTN_RESET) reset_t0 = millis();
-	if ((b & BTN_RESET) && millis() - reset_t0 > 2000) MISC = MISC_REBOOT_NEXT;   // back to NextZXOS
+	if ((b & BTN_RESET) && millis() - reset_t0 > 2000) { flash_play_off(); MISC = MISC_REBOOT_NEXT; }   // back to NextZXOS (the flash taking commands again first)
 	if ((btn_prev & BTN_RESET) && !(b & BTN_RESET)) hotkey_reset = 1;
 	btn_prev = b;
 }

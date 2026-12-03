@@ -22,10 +22,21 @@
 // sampled on both edges of clk_fl through the 8 data clocks, and the
 // firmware looks for the bytes in the two sets of samples.
 //
+// Play mode: the end of a game's ROM is read from the flash while the SNES
+// runs.  The firmware has put the flash in continuous mode; from then on
+// every SNES cycle that addresses that part of the ROM (p_need, with p_tog
+// toggling as the cycle starts and p_a the address in it) is one continuous
+// read, of the address register + p_a.  The byte is in p_q 16 clocks after
+// the cycle is seen starting: at most 229 ns into it, and the shortest SNES
+// cycle is 278 ns.  p_need, p_a and p_q cross between the SNES's clock and
+// clk_fl without synchronisers: each is still by the time it is taken (the
+// constraints file bounds the delays).
+//
 // Firmware side (clk_sys), on the host port's spare "Akiko" registers:
 //   AK_CS [0]      1: the flash pins belong to this module
 //         [1]      the read has no command (the flash is in continuous mode)
 //         [2]      enhance bits A5 (stay in / enter continuous mode), else 00
+//         [3]      play mode: writes to AK_DATA only set the address register
 //   AK_DATA write  the address, high word then low word; the second starts
 //   AK_STATUS [0]  busy
 //   AK_DATA read   4 words: samples at rising edges (first nibble in bits
@@ -49,7 +60,13 @@ module flash_qread
 	output        q_sck,        // gated clk_fl (to CCLK)
 	output reg [3:0] q_oe = 0,
 	output reg [3:0] q_do = 0,
-	input   [3:0] q_di
+	input   [3:0] q_di,
+
+	// play mode (the SNES's clock)
+	input         p_tog,
+	input         p_need,
+	input  [17:0] p_a,
+	output reg [7:0] p_q = 0
 );
 
 assign q_mode = ak_cs[0];
@@ -71,7 +88,7 @@ always @(posedge clk_sys) begin
 		if (ak_wr) begin
 			addr <= {addr[15:0], ak_din};
 			half <= ~half;
-			if (half) begin start_t <= ~start_t; busy <= 1; idx <= 0; end
+			if (half && !ak_cs[3]) begin start_t <= ~start_t; busy <= 1; idx <= 0; end
 		end
 		if (ak_rd) idx <= idx + 1'd1;
 	end
@@ -89,12 +106,25 @@ reg  [7:0] cmd = 0;
 reg [31:0] sh = 0;
 assign q_sck = clk_fl & sck_en;
 
+reg  [2:0] ptog_s = 0;
+reg        play_rd = 0;
+wire [31:0] p_addr = {addr[31:16] + p_a[17:16], p_a[15:0]};
+
 always @(negedge clk_fl) begin
 	start_s <= {start_s[1:0], start_t};
+	ptog_s  <= {ptog_s[1:0], p_tog};
 	case (n)
 		6'd0: begin
-			q_cs_n <= 1; sck_en <= 0; q_oe <= 0;
-			if (start_s[2] ^ start_s[1]) begin q_cs_n <= 0; cmd <= 8'hEC; sh <= addr; n <= ak_cs[1] ? 6'd9 : 6'd1; end
+			q_cs_n <= 1; sck_en <= 0; q_oe <= 0; play_rd <= 0;
+			if (ak_cs[3]) begin
+				// play: chip select, the clock and the first address nibble at once
+				if ((ptog_s[2] ^ ptog_s[1]) && p_need) begin
+					q_cs_n <= 0; sck_en <= 1; play_rd <= 1;
+					q_oe <= 4'b1111; q_do <= p_addr[31:28]; sh <= {p_addr[27:0], 4'd0};
+					n <= 6'd10;
+				end
+			end
+			else if (start_s[2] ^ start_s[1]) begin q_cs_n <= 0; cmd <= 8'hEC; sh <= addr; n <= ak_cs[1] ? 6'd9 : 6'd1; end
 		end
 		6'd32: begin sck_en <= 0; n <= 6'd33; end
 		6'd33: begin q_cs_n <= 1; done_t <= ~done_t; n <= 6'd0; end
@@ -113,6 +143,8 @@ always @(negedge clk_fl) begin
 			else q_oe <= 4'b0000;                      // 19..22 turn round, 23..30 data
 			// samples at the falling edges after clocks 22..29
 			if (n >= 6'd24 && n <= 6'd31) cap_n <= {cap_n[27:0], q_di};
+			// play: the byte is the first two of those samples
+			if (play_rd && n == 6'd25) begin p_q <= {cap_n[3:0], q_di}; n <= 6'd32; end
 		end
 	endcase
 end

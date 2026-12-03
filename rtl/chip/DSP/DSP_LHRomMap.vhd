@@ -35,6 +35,7 @@ entity DSP_LHRomMap is
 		IRQ_N			: out std_logic;
 
 		ROM_ADDR		: out std_logic_vector(23 downto 0);
+		ROM_ADDR_NOW	: out std_logic_vector(23 downto 0);	-- unlatched, valid from the start of the cycle
 		ROM_Q			: in  std_logic_vector(15 downto 0);
 		ROM_CE_N		: out std_logic;
 		ROM_OE_N		: out std_logic;
@@ -377,6 +378,8 @@ begin
 			end if;
 		end if;
 	end process;
+
+	ROM_ADDR_NOW <= CART_ADDR and ROM_MASK;
 
 	process (MCLK)
 	begin

@@ -137,6 +137,11 @@ wire  [3:0] ak_cs;
 wire        ak_wr, ak_rd;
 wire [15:0] ak_din, ak_dout;
 wire  [6:0] ak_status;
+reg  [21:0] rom_pa;              // the ROM address the cartridge asks for, as an offset in the file
+wire [21:0] rom_ma;
+reg         r_tog = 0, f_tog = 0; // SYSCLKR_CE / SYSCLKF_CE as toggles
+wire        fl_need;              // this SNES cycle reads the part of the ROM kept in the flash
+wire  [7:0] fl_q;
 assign sd_cs_n    = soc_sd_cs_n |  soc_sd_card | soc_flash;
 assign sd_cs1_n   = soc_sd_cs_n | ~soc_sd_card | soc_flash;
 assign flash_cs_n = soc_sd_cs_n | ~soc_flash;
@@ -213,7 +218,8 @@ host_soc #(
 flash_qread fq
 (
 	.clk_sys(clk_sys), .ak_cs(ak_cs), .ak_wr(ak_wr), .ak_rd(ak_rd), .ak_din(ak_din), .ak_dout(ak_dout), .ak_status(ak_status),
-	.clk_fl(clk_fl), .q_mode(fq_mode), .q_cs_n(fq_cs_n), .q_sck(fq_sck), .q_oe(fq_oe), .q_do(fq_do), .q_di(fq_di)
+	.clk_fl(clk_fl), .q_mode(fq_mode), .q_cs_n(fq_cs_n), .q_sck(fq_sck), .q_oe(fq_oe), .q_do(fq_do), .q_di(fq_di),
+	.p_tog(f_tog), .p_need(fl_need), .p_a(rom_ma[17:0]), .p_q(fl_q)
 );
 
 next_keyb keyb (.clk(clk_sys), .row_n(keyb_row_n), .col_n(keyb_col_n), .matrix(keyb_matrix));
@@ -439,7 +445,7 @@ end
 // the Super FX); the other is held in reset.
 wire        gsu_sel = (rom_type[7:4] == 4'h7);
 
-wire [23:0] L_ROM_ADDR;
+wire [23:0] L_ROM_ADDR, L_ROM_NOW;
 wire        L_ROM_CE_N;
 wire [19:0] L_BSRAM_ADDR;
 wire  [7:0] L_BSRAM_D, L_DO;
@@ -469,7 +475,8 @@ DSP_LHRomMap #(.USE_DSPn(1'b1)) lhrom
 	.REFRESH     (REFRESH),
 	.IRQ_N       (L_IRQ_N),
 	.ROM_ADDR    (L_ROM_ADDR),
-	.ROM_Q       ({8'hFF, ROM_QB}),
+	.ROM_ADDR_NOW(L_ROM_NOW),
+	.ROM_Q       ({8'hFF, fl_need ? fl_q : ROM_QB}),
 	.ROM_CE_N    (L_ROM_CE_N),
 	.ROM_OE_N    (),
 	.ROM_WORD    (),
@@ -564,7 +571,33 @@ assign BSRAM_WE_N = gsu_sel ? G_BSRAM_WE_N : L_BSRAM_WE_N;
 assign DI         = gsu_sel ? G_DO         : L_DO;
 assign IRQ_N      = gsu_sel ? G_IRQ_N      : L_IRQ_N;
 // the SNES's own use of the cartridge's ROM / RAM this cycle
-wire cart_rom_sel = gsu_sel ? (snes_rom_sel & ~gsu_rom) : ~L_ROM_CE_N;
+// The end of a ROM too big for the SRAM (past 3.75 MB) is in the flash:
+// flash_qread.v reads it when the firmware has set it up (AK_CS bit 3).
+// (Such a ROM is 4 MB, a power of two: the address needs no folding, which
+// keeps this short.  It has little time: see flash_qread.v.)
+assign rom_ma = L_ROM_NOW[21:0];   // the live address: the latched one comes too late for the flash
+`ifdef SIMFLASH
+wire in_flash = |rom_ma[21:16];          // (the simulation's test ROM is small: past 64 KB)
+`else
+wire in_flash = &rom_ma[21:18];
+`endif
+// (from the address alone, as the cycle starts: the cartridge's own ROM
+// select waits for the SNES's read strobe, half way through the cycle.
+// The ROM is at 8000-FFFF of banks 00-3F and 80-BF, and in banks 40-7D and
+// C0-FF.)
+wire rom_space = CA[22] ? (CA[23:17] != 7'b0111111) : CA[15];
+assign fl_need = ak_cs[3] & ~gsu_sel & rom_space & in_flash;
+`ifdef SIMFLASH
+// simulation only: how long before the CPU takes the byte is it ready? (in 12 ns flash clocks)
+integer fc = 0, t_f = 0, t_q = 0, worst = 1000, nrd = 0, nlate = 0; reg prd = 0;
+always @(posedge clk_fl) begin fc <= fc + 1; if (fq.play_rd && fq.n == 6'd25) begin t_q <= fc + 1; nrd <= nrd + 1; end end
+always @(posedge clk_snes) if (SYSCLKF_CE && ak_cs[3]) begin
+	if (fl_need && t_q > t_f && (fc - t_q) < worst) begin worst <= fc - t_q; $display("[m] margin %0d, cycle %0d, reads %0d", fc - t_q, fc - t_f, nrd); end
+	if (fl_need && t_q <= t_f) begin nlate <= nlate + 1; if (nlate < 20) $display("[m] LATE at %06x, cycle %0d", CA, fc - t_f); end
+	t_f <= fc;
+end
+`endif
+wire cart_rom_sel = gsu_sel ? (snes_rom_sel & ~gsu_rom) : (~L_ROM_CE_N & ~fl_need);
 wire cart_ram_sel = gsu_sel ? (snes_ram_sel & ~gsu_ram) : ~L_BSRAM_CE_N;
 
 // ------------------------------------------------------------------ video RAM
@@ -628,7 +661,6 @@ localparam BSRAM_BASE = 22'h3C0000, WRAM_BASE = 22'h3E0000;
 wire        rom_np2  = cfg_m[23];
 wire [23:0] rom_hi   = (24'd1024 << rom_size) >> 1;             // highest power of two
 wire [23:0] rom_rmsk = (24'd1024 << cfg_m[27:24]) - 1'd1;
-reg  [21:0] rom_pa;
 always @(*) begin
 	rom_pa = ROM_ADDR[21:0] & rom_mask[21:0];
 	if (rom_np2 && (rom_pa >= rom_hi[21:0] + rom_rmsk[21:0] + 1'd1))
@@ -636,7 +668,6 @@ always @(*) begin
 end
 
 // SYSCLKR_CE / SYSCLKF_CE as toggles; writes are taken at SYSCLKF_CE
-reg        r_tog = 0, f_tog = 0;
 reg        ww_req = 0, bw_req = 0;
 reg [16:0] ww_a = 0;
 reg  [7:0] ww_d = 0;

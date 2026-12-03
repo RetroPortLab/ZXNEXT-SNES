@@ -27,7 +27,14 @@ module tb
 	output        de_tx,
 	output [23:0] rgb_tx,
 	output        hdmi720,
-	output [41:0] dbg_tx
+	output [41:0] dbg_tx,
+
+	input         clk_fl,
+	output        fl_cs_n,
+	output        fl_sck,
+	output  [3:0] fl_io_o,
+	input   [3:0] fl_out,
+	input   [1:0] fl_drv
 );
 assign tmds0 = video.tmds0;
 assign tmds1 = video.tmds1;
@@ -73,8 +80,18 @@ snesnext_core #(.FW_HEX("fw.hex")) core
 	.io_osd(io_osd), .io_strobe(io_strobe), .io_din(io_din),
 	.audio_l(), .audio_r(), .pcm_l(pcm_l), .pcm_r(pcm_r), .pcm_ce(pcm_ce),
 	.pal(), .misc(misc), .video_cfg(video_cfg),
-	.vid_dbg1({2'd0, dbg_snes_lines, dbg_frame_clks}), .vid_dbg2({11'd0, dbg_lock_v, dbg_out_lines})
+	.vid_dbg1({2'd0, dbg_snes_lines, dbg_frame_clks}), .vid_dbg2({11'd0, dbg_lock_v, dbg_out_lines}),
+	.flash_cs_n(fl_scs_n), .flash_sel(fl_ssel), .flash_miso(fl_di[1]),
+	.clk_fl(clk_fl), .fq_mode(fq_mode), .fq_cs_n(fq_cs_n), .fq_sck(fq_sck), .fq_oe(fq_oe), .fq_do(fq_do), .fq_di(fl_di)
 );
+// the configuration flash's pins, as snesnext_top.v wires them; the flash
+// itself is modelled in main.cpp
+wire       fl_scs_n, fl_ssel, fq_mode, fq_cs_n, fq_sck;
+wire [3:0] fq_oe, fq_do;
+assign fl_cs_n = fq_mode ? fq_cs_n : fl_scs_n;
+assign fl_sck  = fq_mode ? fq_sck : (sd_sclk & fl_ssel);
+assign fl_io_o = fq_mode ? (fq_do | ~fq_oe) : {3'b111, sd_mosi};          // (pull-ups)
+wire [3:0] fl_di = fl_drv[1] ? fl_out : {2'b11, fl_drv[0] ? fl_out[1] : 1'b1, fl_io_o[0]};
 assign core_cfg = core.core_cfg;
 
 reg [7:0] misc_d = 0;

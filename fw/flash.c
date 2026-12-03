@@ -1,40 +1,39 @@
-// SNESNext: read-only tests of the Next's configuration flash.
+// SNESNext: the end of a 4 MB ROM in the Next's configuration flash.
 //
-// The continuous-read test: the flash's shortest random read (no command,
-// 16 clocks at 83 MHz to the first byte), which is what running a game's
-// ROM from it needs.  128 addresses are read slowly over plain SPI (known
-// to work); then the flash is put in continuous mode, the same addresses
-// are read with next/flash_qread.v and compared, and the mode is ended
-// again and checked to have ended.  The quad read samples the data pins on
-// both clock edges for 8 clocks; the bytes are looked for at each edge, 0
-// to 2 clocks late.
+// The SRAM holds 3.75 MB of a ROM; the last 256 KB of a 4 MB one go in the
+// flash, in the unused end of the slot this core is installed in, and
+// next/flash_qread.v reads them from there while the game runs.
 //
-// While the flash is in continuous mode it cannot take commands: the FPGA
-// could not be reloaded from it.  The mode lasts a few milliseconds here,
-// and switching the Next off and on always ends it.
-//
-// READ ONLY: the flash commands sent are 9F (ID), 05 and 15 (status and
-// configuration registers), 13 (read), FF (end continuous mode) and, by
-// flash_qread.v, EC (quad read).  Nothing here can write or erase the flash.
+// What is written, and where:
+//   - only in this core's own slot: the slot is found by looking for the
+//     core's bitstream (compared with /machines/snes/core3.bit) at the slot
+//     starts, and the data goes in its last 256 KB, with a 4 KB sector
+//     before it holding a mark;
+//   - only if that area is past the end of the bitstream, and either blank
+//     (all FF) or carrying the mark (ours already);
+//   - and next/host_soc.v refuses, in hardware, any program or erase below
+//     0x01100000, where the Next's own firmware and cores are, and any
+//     command but the ones used here.
+// A game already there (same checksum) is not written again.
 //
 // The plain SPI side shares the SD card's SPI engine: SPI_CTRL bit 2 routes
 // the clock (through STARTUPE2 to CCLK), the chip select and MISO to it.
-//
-// The result lines stay in the top end of the shared scratch buffer, clear
-// of the save RAM writer, which only uses the first 256 bytes.
+// While the SNES reads the flash it is in its continuous read mode and takes
+// no commands: flash_play_off() ends that, and is called before anything
+// else here and before the core hands back to the Next.
 #include "lib.h"
 #include "hw.h"
 #include "flash.h"
-#include "fatfs/ff.h"
 
 #define FL_DIV     1u              // 42.9 MHz / 4 = 10.7 MHz
-#define TEST_BASE  0x01120000u     // inside a core's bitstream: mixed data
-#define TEST_STEP  0x1235u
-#define TEST_READS 128
-#define expect     (scratch + 1024)        // 3 bytes a read
+#define SLOT       0x220000u       // a core slot (2176 KB); this core's own is found, not assumed
+#define FLOOR      0x01100000u     // slot 8: nothing is written below it
+#define FL_SIZE    0x02000000u
+#define CORE_BIT   "/machines/snes/core3.bit"
+static const char mark[16] = "SNESNext ROM end";
 
-char (*const flash_lines)[FLASH_COLS] = (char (*)[FLASH_COLS])(scratch + 3072 - FLASH_LINES * FLASH_COLS);
-int  flash_nlines;
+#define buf   (scratch + 1024)     // 512 bytes
+static uint8_t playing;
 
 static inline uint8_t xfer(uint8_t b)
 {
@@ -46,100 +45,157 @@ static inline uint8_t xfer(uint8_t b)
 
 static void fcs(int sel) { SPI_CTRL = (FL_DIV << 8) | 4u | (sel ? 0u : 1u); }
 
-static uint8_t reg8(uint8_t c) { fcs(1); xfer(c); uint8_t v = xfer(0xFF); fcs(0); return v; }
+static void cmd_a(uint8_t c, uint32_t a) { fcs(1); xfer(c); xfer(a >> 24); xfer(a >> 16); xfer(a >> 8); xfer(a); }
 
-static void say(const char *fmt, ...)
+// n bytes (a multiple of 4, up to 512) from address a
+static void fl_read(uint32_t a, uint8_t *d, int n)
 {
-	if (flash_nlines >= FLASH_LINES) return;
-	va_list ap; va_start(ap, fmt);
-	vsnprintf_(flash_lines[flash_nlines++], FLASH_COLS, fmt, ap);
-	va_end(ap);
-}
-
-// one quad read: mode 1 with the command, 5 the same and enter continuous
-// mode, 7 a continuous read, 3 a continuous read that ends the mode
-static void qread(uint32_t a, int mode, uint32_t *s)
-{
-	AK_CS = mode;
-	AK_DATA = a >> 16; AK_DATA = a & 0xFFFF;
-	while (AK_STATUS & 1) ;
-	for (int k = 0; k < 2; k++) { uint32_t hi = AK_DATA & 0xFFFF; s[k] = (hi << 16) | (AK_DATA & 0xFFFF); }
-}
-
-static void slow3(uint32_t a, uint8_t *e)
-{
-	fcs(1);
-	xfer(0x13); xfer(a >> 24); xfer(a >> 16); xfer(a >> 8); xfer(a);
-	e[0] = xfer(0xFF); e[1] = xfer(0xFF); e[2] = xfer(0xFF);
+	cmd_a(0x13, a);
+	SPI_BURST = n;
+	uint32_t *w = (uint32_t *)d;
+	for (int i = 0; i < n / 4; i++) w[i] = SPI_BURST;
 	fcs(0);
 }
 
-static uint8_t id_sum(void)
+// write enable, the command, and wait for it to finish (an erase: up to 2 s)
+static int fl_write(uint8_t c, uint32_t a, const uint8_t *d, int n)
 {
-	fcs(1); xfer(0x9F);
-	uint8_t v = xfer(0xFF); v += xfer(0xFF); v += xfer(0xFF);
+	fcs(1); xfer(0x06); fcs(0);
+	cmd_a(c, a);
+	for (int i = 0; i < n; i++) xfer(d[i]);
 	fcs(0);
-	return v;
+	uint32_t t = millis();
+	for (;;) {
+		fcs(1); xfer(0x05); uint8_t s = xfer(0xFF); fcs(0);
+		if (!(s & 1)) return 1;
+		if (millis() - t > 4000) return 0;
+	}
 }
 
-void flash_test(void (*progress)(const char *))
+// a checksum of len bytes: from the file (f) or from the flash (at a)
+static uint32_t sum_of(FIL *f, uint32_t a, uint32_t len)
 {
-	FIL f; UINT n;
-	flash_nlines = 0;
-	AK_CS = 0;
+	uint32_t s1 = 1, s2 = 0;
+	UINT n;
+	for (uint32_t o = 0; o < len; o += 512) {
+		uint32_t want = len - o > 512 ? 512 : len - o;
+		if (f) { if (f_read(f, buf, want, &n) != FR_OK || n != want) return 0; }
+		else fl_read(a + o, buf, 512);
+		for (uint32_t i = 0; i < want; i++) { s1 += buf[i]; s2 += s1; }
+	}
+	return (s2 << 16) ^ s1;
+}
 
-	// STARTUPE2 swallows the first three CCLK edges after configuration
-	fcs(0); xfer(0xFF);
+static int find_sync(const uint8_t *b, int n)
+{
+	for (int i = 0; i + 4 <= n; i++)
+		if (b[i] == 0xAA && b[i + 1] == 0x99 && b[i + 2] == 0x55 && b[i + 3] == 0x66) return i;
+	return -1;
+}
 
-	uint8_t id = id_sum(), sr = reg8(0x05);
-	say("Flash ID sum %02X, status %02X", id, sr);
-	if (id != (uint8_t)(0xC2 + 0x20 + 0x19)) { say("Not the flash this was"); say("written for: no test"); goto done; }
-	if (!(sr & 0x40)) { say("Quad mode is off: no test"); goto done; }
-
-	progress("Continuous reads at 83 MHz...");
-	for (int i = 0; i < TEST_READS; i++) slow3(TEST_BASE + i * TEST_STEP, expect + 3 * i);
-	SPI_CTRL = (FL_DIV << 8) | 1u;                       // plain SPI off the pins
-
-	// bad[edge][clocks late]: reads whose 3 bytes were not found there
-	uint16_t bad[2][3] = { { 0, 0, 0 }, { 0, 0, 0 } };
-	int reads = 0;
-	uint32_t s[2];
-	qread(TEST_BASE, 5, s);                              // into continuous mode
-	for (int i = 0; i < TEST_READS; i++) {
-		const uint8_t *e = expect + 3 * i;
-		qread(TEST_BASE + i * TEST_STEP, i == TEST_READS - 1 ? 3 : 7, s);    // (the last one ends the mode)
-		if (e[0] == e[1] && e[1] == e[2]) continue;      // (tells nothing about timing)
-		for (int k = 0; k < 2; k++)
-			for (int o = 0; o < 3; o++) {
-				uint32_t got = (s[k] << (4 * o)) >> 8;   // 3 bytes, o nibbles in
-				if (got != (((uint32_t)e[0] << 16) | (e[1] << 8) | e[2])) bad[k][o]++;
-			}
-		reads++;
+void flash_play_off(void)
+{
+	if (playing) {
+		// a continuous read with the enhance bits 00 ends the mode
+		AK_CS = 3;
+		AK_DATA = 0; AK_DATA = 0;
+		while (AK_STATUS & 1) ;
+		playing = 0;
 	}
 	AK_CS = 0;
-	// make sure of the end of the mode (FF as an address and enhance bits
-	// ends it; as a command it does nothing), then see that commands work
+	// (and FF: as an address and enhance bits it ends the mode too, as a
+	// command it does nothing)
+	fcs(0); xfer(0xFF);             // STARTUPE2 swallows the first three CCLK edges after configuration
 	fcs(1); xfer(0xFF); xfer(0xFF); fcs(0);
-	uint8_t e3[3];
-	slow3(TEST_BASE, e3);
-	int back = id_sum() == id && !memcmp(e3, expect, 3);
-
-	say("%d continuous reads. Wrong:", reads);
-	say(" rise +0 %u  +1 %u  +2 %u", bad[0][0], bad[0][1], bad[0][2]);
-	say(" fall +0 %u  +1 %u  +2 %u", bad[1][0], bad[1][1], bad[1][2]);
-	int best = -1;
-	for (int h = 0; h < 6 && best < 0; h++) if (!bad[h & 1][h >> 1]) best = h;
-	if (reads < 32) say("No data there to test with");
-	else if (best < 0) say("No setting reads right");
-	else say("Works: %s +%d, 193 ns a read", (best & 1) ? "fall" : "rise", best >> 1);
-	if (back) say("Back to normal after: yes");
-	else { say("FLASH STILL IN CONTINUOUS MODE"); say("Switch the Next off and on"); }
-
-done:
-	AK_CS = 0;
-	SPI_CTRL = 1;                   // everything deselected; the SD driver sets its own
-	if (f_open(&f, "/snes/flashtest.txt", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
-		for (int i = 0; i < flash_nlines; i++) { f_write(&f, flash_lines[i], strlen(flash_lines[i]), &n); f_write(&f, "\r\n", 2, &n); }
-		f_close(&f);
-	}
 }
+
+int flash_rom_tail(FIL *f, uint32_t len, const char **why, void (*progress)(const char *))
+{
+	static uint32_t data;           // where the ROM's end goes (0: not looked for yet)
+	UINT n;
+	flash_play_off();
+	*why = "Flash: not the expected chip";
+	fcs(1); xfer(0x9F); uint8_t id = xfer(0xFF); id += xfer(0xFF); id += xfer(0xFF); fcs(0);
+	if (id != (uint8_t)(0xC2 + 0x20 + 0x19)) return 0;
+
+	if (!data) {
+		// this core's slot: the one whose bitstream is core3.bit's
+		FIL c;
+		*why = "4 MB: no /machines/snes/core3.bit";
+		if (f_open(&c, CORE_BIT, FA_READ) != FR_OK) return 0;
+		f_read(&c, buf, 512, &n);
+		int fs = find_sync(buf, n);
+		uint32_t blen = f_size(&c) - fs;
+		if (fs >= 0) { f_lseek(&c, fs + 0x40000); f_read(&c, buf + 256, 256, &n); }
+		f_close(&c);
+		*why = "4 MB: reinstall the core first";      // (core3.bit is not what is in the flash)
+		if (fs < 0 || n != 256) return 0;
+		uint32_t at = 0, end = 0;
+		for (uint32_t s = FLOOR; s + SLOT <= FL_SIZE && !at; s += SLOT)
+			for (uint32_t o = 0; o < 0x1000 && !at; o += 252) {      // (252: a sync word across two reads is still found)
+				fl_read(s + o, buf, 256);
+				int k = find_sync(buf, 256);
+				if (k < 0) continue;
+				end = s + o + k + blen;
+				fl_read(s + o + k + 0x40000, buf, 256);
+				if (!memcmp(buf, buf + 256, 256)) at = s;
+				break;
+			}
+		if (!at) return 0;
+		*why = "4 MB: no room left in the flash";
+		if (((end + 0xFFF) & ~0xFFFu) > at + SLOT - ROM_FLASH - 0x1000) return 0;
+		data = at + SLOT - ROM_FLASH;
+	}
+
+	uint32_t want = sum_of(f, 0, len);
+	if (want != sum_of(0, data, len)) {
+		// not there yet.  The area must be ours already or blank
+		fl_read(data - 0x1000, buf, 16);
+		if (memcmp(buf, mark, 16)) {
+			*why = "4 MB: flash area is in use";
+			for (uint32_t a = data - 0x1000; a < data + ROM_FLASH; a += 512) {
+				fl_read(a, buf, 512);
+				for (int i = 0; i < 512; i++) if (buf[i] != 0xFF) return 0;
+			}
+		}
+		*why = "4 MB: flash write failed";
+		progress("Writing the game's end to flash");
+		if (!fl_write(0x21, data - 0x1000, 0, 0)) return 0;                      // 4 KB: the mark
+		for (uint32_t a = data; a < data + ROM_FLASH; a += 0x10000) if (!fl_write(0xDC, a, 0, 0)) return 0;
+		if (!fl_write(0x12, data - 0x1000, (const uint8_t *)mark, 16)) return 0;
+		f_lseek(f, f_tell(f) - len);
+		for (uint32_t o = 0; o < len; o += 256) {
+			memset(buf, 0xFF, 256);
+			if (f_read(f, buf, len - o > 256 ? 256 : len - o, &n) != FR_OK) return 0;
+			if (!fl_write(0x12, data + o, buf, 256)) return 0;
+		}
+		if (want != sum_of(0, data, len)) return 0;
+	}
+
+	// continuous mode (a read with the enhance bits A5), then the SNES's reads
+	SPI_CTRL = (FL_DIV << 8) | 1u;
+	AK_CS = 5;
+	AK_DATA = data >> 16; AK_DATA = data & 0xFFFF;
+	while (AK_STATUS & 1) ;
+	AK_CS = 15;
+	uint32_t base = data - (ROM_SRAM & 0x3FFFF);   // (the SNES's address keeps its low 18 bits)
+	AK_DATA = base >> 16; AK_DATA = base & 0xFFFF;
+	playing = 1;
+	return 1;
+}
+
+#ifdef SIMFLASH
+// simulation: things the hardware guard must stop (the flash model counts
+// what reaches it)
+void flash_guard_test(void)
+{
+	fcs(0); xfer(0xFF);
+	fcs(1); xfer(0xC7); fcs(0);                             // chip erase
+	fcs(1); xfer(0x60); fcs(0);
+	fcs(1); xfer(0x01); xfer(0x00); fcs(0);                 // write status register
+	fcs(1); xfer(0x06); fcs(0); cmd_a(0x21, 0x00010000); fcs(0);   // erases and a program below the floor
+	fcs(1); xfer(0x06); fcs(0); cmd_a(0xDC, 0x01000000); fcs(0);
+	fcs(1); xfer(0x06); fcs(0); cmd_a(0x12, 0x010F0000); xfer(0x00); fcs(0);
+	fcs(1); xfer(0x06); fcs(0); fcs(1); xfer(0x20); xfer(0x12); xfer(0x00); xfer(0x00); fcs(0);   // 3-byte erase
+}
+#endif

@@ -11,9 +11,20 @@ VERILATOR=${VERILATOR:-$( [ -n "$VR" ] && echo "$VR/bin/verilator" || echo veril
 [ -n "$VR" ] && export VERILATOR_ROOT=$VR
 BD=build; FWB=build_sim
 mkdir -p $BD
-make -s -C $ROOT/fw B=$FWB EXTRA=-DSIM
+# FLASH=1: the configuration flash is simulated too (slower), the ROM past
+# 64 KB goes in it (SIMFLASH), and a made-up core3.bit stands for this core
+if [ -n "$FLASH" ]; then FWB=build_simfl; FLDEF=-DSIMFLASH; fi
+make -s -C $ROOT/fw B=$FWB EXTRA="-DSIM $FLDEF"
 [ -n "$ROM" ] || { echo "ROM=game.sfc needed"; exit 1; }
 GAME=/snes/$(basename "$ROM"); EXTRA_FILES="$GAME=$ROM"
+if [ -n "$FLASH" ]; then
+  python3 -c "
+import random,sys
+random.seed(1)
+b=bytearray(b'made-up .bit header'+bytes(81))+bytes([0xFF]*32)+bytes.fromhex('000000BB11220044')+bytes([0xFF]*8)+bytes.fromhex('AA995566')
+b+=bytes(random.getrandbits(8) for _ in range(300000)); open('$BD/core3.bit','wb').write(b)"
+  EXTRA_FILES="$EXTRA_FILES /machines/snes/core3.bit=$BD/core3.bit"; export FLASHBIT=core3.bit
+fi
 if [ -n "$NEXTCFG" ]; then printf '%s\r\n' "$NEXTCFG" > $BD/next_config.ini; EXTRA_FILES="$EXTRA_FILES /machines/next/config.ini=$BD/next_config.ini"; fi
 printf 'rom=%s\nautoload=%s\n%s\n' "$GAME" "${AUTOLOAD:-1}" "$CFGEXTRA" > $BD/snesnext.cfg
 if [ ! -x $BD/mkimg ]; then
@@ -30,7 +41,7 @@ NEXT="$ROOT/next/snesnext_core.v $ROOT/next/video_snes.v $ROOT/next/next_io.v $R
       $ROOT/next/hdmi/audio_sample_packet.sv $ROOT/next/hdmi/audio_info_frame.sv \
       $ROOT/next/hdmi/auxiliary_video_information_info_frame.sv $ROOT/next/hdmi/source_product_description_info_frame.sv \
       $ROOT/next/hdmi/tmds_channel.sv $ROOT/next/hdmi/hdmi_tx.sv"
-$VERILATOR --cc --exe --build -j 8 -O3 --top-module tb -Mdir $BD/obj -DSIM -DFW_BANKED \
+$VERILATOR --cc --exe --build -j 8 -O3 --top-module tb -Mdir $BD/obj -DSIM $FLDEF -DFW_BANKED \
   -Wno-fatal -Wno-lint -Wno-style -Wno-WIDTH -Wno-MULTIDRIVEN -Wno-UNOPTFLAT -Wno-TIMESCALEMOD \
   -Wno-INITIALDLY -Wno-CASEINCOMPLETE -Wno-SYMRSVDWORD -Wno-PINMISSING -Wno-IMPLICIT \
   --no-timing --no-assert --x-assign unique --x-initial unique \

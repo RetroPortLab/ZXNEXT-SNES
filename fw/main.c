@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.9"
+#define VERSION "SNESNext 0.10"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -29,7 +29,7 @@
 #define CC_BLEND    (1u << 22)
 #define CC_NP2      (1u << 23)
 
-#define ROM_MAX     0x3C0000u   // SRAM: ROM below, then save RAM, then work RAM
+#define ROM_MAX     ROM_SRAM    // SRAM: ROM below, then save RAM, then work RAM (the end of a 4 MB ROM: the flash)
 #define BSRAM_ADDR  0x3C0000u
 #define WRAM_ADDR   0x3E0000u
 
@@ -390,6 +390,9 @@ static void console_restart(void)
 }
 
 // Load a .sfc/.smc file (a 512-byte copier header is skipped) to SRAM 0
+static void draw_footer(const char *text, int warn);
+static void flash_progress(const char *msg) { draw_footer(msg, 0); osd_update(); }
+
 static int load_rom(const char *path)
 {
 	FIL f; UINT n;
@@ -399,13 +402,14 @@ static int load_rom(const char *path)
 	uint32_t size = f_size(&f), skip = (size & 512) ? 512 : 0;
 	size -= skip;
 	if (size < 0x8000) { f_close(&f); strlcpy_(status_msg, "Not a SNES ROM", sizeof(status_msg)); return 0; }
-	if (size > ROM_MAX) { f_close(&f); strlcpy_(status_msg, "ROM too big (3.75 MB max)", sizeof(status_msg)); return 0; }
+	if (size > ROM_MAX + ROM_FLASH) { f_close(&f); strlcpy_(status_msg, "ROM too big (4 MB max)", sizeof(status_msg)); return 0; }
 	uint8_t type, romsz, ramsz, pal, chip;
 	const char *why = 0;
 	if (!detect(&f, skip, size, &type, &romsz, &ramsz, &pal, &chip, &why)) { f_close(&f); strlcpy_(status_msg, why, sizeof(status_msg)); return 0; }
 
 	// hold the console, clearing its memories
 	rom_loaded = 0;
+	flash_play_off();
 	cfg_shadow = (cfg_shadow & ~CC_RUN) | CC_COLD;
 	core_write();
 
@@ -416,6 +420,14 @@ static int load_rom(const char *path)
 		return 0;
 	}
 
+	// (past ROM_MAX: only a ROM of the full 4 MB is ever read there, see the
+	// mirroring below, and that part goes in the flash)
+	uint32_t full = size, tail = 0;
+#ifdef SIMFLASH
+	if (size > ROM_MAX) { tail = size - ROM_MAX; size = ROM_MAX; }
+#else
+	if (size > ROM_MAX) { if (size == ROM_MAX + ROM_FLASH) tail = ROM_FLASH; size = ROM_MAX; }
+#endif
 	f_lseek(&f, skip);
 	uint32_t a = 0;
 	while (a < size) {
@@ -424,8 +436,10 @@ static int load_rom(const char *path)
 		for (UINT i = 0; i + 1 < n; i += 2) tst_wr(a + i, scratch[i] | (scratch[i + 1] << 8));
 		a += n;
 	}
+	if (a == size && tail && !flash_rom_tail(&f, tail, &why, flash_progress)) { f_close(&f); strlcpy_(status_msg, why, sizeof(status_msg)); return 0; }
 	f_close(&f);
 	if (a < size) { strlcpy_(status_msg, "Read error", sizeof(status_msg)); return 0; }
+	size = full;
 	printf_("rom: %s, %u KB%s\n", path, (unsigned)(size >> 10), skip ? ", header skipped" : "");
 
 	// a size that isn't a power of two: the part above the highest power of
@@ -524,7 +538,7 @@ static void scan_dir(void)
 }
 
 // ------------------------------------------------------------ menu
-enum { M_MAIN, M_FILES, M_OPTS, M_FLASH };
+enum { M_MAIN, M_FILES, M_OPTS };
 enum { MI_LOAD, MI_RESET, MI_MDPAD, MI_SWAP, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
 static int menu_mode, menu_sel, menu_top;
 
@@ -600,11 +614,6 @@ static void draw_menu(void)
 		else if (menu_sel >= MI_MDPAD && menu_sel <= MI_AUTO) draw_footer("\x1e \x1f change   Esc close", 0);
 		else draw_footer("Enter select   Esc close", 0);
 	}
-	else if (menu_mode == M_FLASH) {
-		draw_title("Flash test");
-		for (int i = 0; i < flash_nlines; i++) osd_print(1 + i, flash_lines[i], 0);
-		draw_footer("Read only.  Esc back", 0);
-	}
 	else {
 		draw_title("Choose a game");
 		for (int i = 0; i < 13; i++) {
@@ -659,15 +668,10 @@ static void open_files(void)
 		if (rom_path[0] && !strcmp(file_names[i], basename_(rom_path))) { menu_sel = i; menu_top = i > 6 ? i - 6 : 0; }
 }
 
-static void flash_progress(const char *msg) { draw_footer(msg, 0); osd_update(); }
-
 static __attribute__((noinline)) void menu_key(int k)
 {
 	scroll_t = 0;
-	if (menu_mode == M_FLASH) {
-		if (k == MK_ESC || k == MK_BACK || k == MK_ENTER) { menu_mode = M_MAIN; menu_sel = MI_LOAD; }
-	}
-	else if (menu_mode == M_MAIN) {
+	if (menu_mode == M_MAIN) {
 		int d = k == MK_LEFT ? -1 : 1;
 		switch (k) {
 		case MK_UP:   menu_sel = (menu_sel + MAIN_ITEMS - 1) % MAIN_ITEMS;
@@ -675,11 +679,6 @@ static __attribute__((noinline)) void menu_key(int k)
 		case MK_DOWN: menu_sel = (menu_sel + 1) % MAIN_ITEMS;
 		              if (menu_sel == MI_ASPECT && !hdmi720) menu_sel++; break;
 		case MK_ESC: case MK_BACK: menu_close(); return;
-		case 'f':     // the read-only flash test (hidden: press F in the menu)
-			menu_mode = M_FLASH; flash_nlines = 0;
-			draw_menu(); flash_progress("Reading the flash...");
-			flash_test(flash_progress);
-			break;
 		case MK_LEFT: case MK_RIGHT: case MK_ENTER:
 			switch (menu_sel) {
 			case MI_LOAD:  if (k == MK_ENTER || k == MK_RIGHT) open_files(); break;
@@ -793,6 +792,9 @@ int main(void)
 	card_ok[1] = f_mount(&fs[1], "1:", 1) == FR_OK;
 	sd_mounted = card_ok[0] | card_ok[1];
 	pick_home_card();
+#ifdef SIMFLASH
+	flash_guard_test();
+#endif
 	POST = sd_mounted ? 0x02 : 0x42;
 	if (sd_mounted) { next_cfg_load(); cfg_load(); }
 	set_video();

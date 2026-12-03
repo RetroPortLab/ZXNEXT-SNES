@@ -2,11 +2,11 @@
 
 SNESNext turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.9.
+version 0.10.
 
 | | |
 | --- | --- |
-| Games | LoROM, HiROM and ExHiROM cartridges (`.sfc`, `.smc`; a 512-byte copier header is skipped) up to 3.75 MB, with battery saves (`.srm`) |
+| Games | LoROM, HiROM and ExHiROM cartridges (`.sfc`, `.smc`; a 512-byte copier header is skipped) up to 4 MB, with battery saves (`.srm`). A 4 MB game keeps its last 256 KB in the Next's flash: see "4 MB games" |
 | Special chips | DSP-1, DSP-1B, DSP-2, DSP-3, DSP-4 (Super Mario Kart, Pilotwings ...) and OBC1. The DSP games need the chip's own ROM in `/snes`: `dsp1.rom` or `dsp1b.rom` (either works for both), `dsp2.rom`, `dsp3.rom`, `dsp4.rom` (8192 bytes each, the files other emulators use) |
 | Super FX | Star Fox, Stunt Race FX, Vortex, Dirt Trax FX, Yoshi's Island, Doom, Winter Gold, Star Fox 2 ... (from 0.9; it was the separate SNESNext FX core before) |
 | Not built | SA-1, CX4, S-DD1, SPC7110, ST010/ST011 (no room in the KS3's FPGA); the menu says so when you load one |
@@ -98,3 +98,29 @@ the Super FX one) are built; the game's type picks one.
 
 `python3 sim/fxtest.py 1` and `python3 sim/lotest.py` make small test
 cartridges for the simulation (the screen goes green when all is well).
+
+## 4 MB games
+
+The Next has 4 MB of RAM and the SNES needs 256 KB of it for itself, so a
+game can have 3.75 MB. A 4 MB game's last 256 KB goes into the Next's flash
+chip instead (the chip the cores are kept in), in the unused end of
+SNESNext's own core slot, and is read from there as the game runs.
+
+- The first time you load a 4 MB game the menu says "Writing the
+  game's end to flash" for a few seconds. Loading the same game again writes nothing.
+  Another 4 MB game replaces it.
+- Nothing outside SNESNext's slot is ever written. The firmware finds the
+  slot by matching the flash against `/machines/snes/core3.bit`, so that
+  file must be the one that was flashed ("4 MB: reinstall the core first"
+  if not); it only writes an area that is blank or carries its own mark;
+  and the hardware itself (`next/host_soc.v`) refuses any erase or program
+  below the first core slot, whatever the firmware asks.
+- While a 4 MB game runs the flash is left in its "continuous read" mode
+  (`next/flash_qread.v`): a byte takes 16 clocks at 83 MHz, 193 ns, inside
+  the SNES's shortest 278 ns cycle. Going back to the Next from the menu
+  takes it out of that mode. Switching the Next off does too.
+- Super FX games are all 2 MB or less and never use the flash.
+
+`python3 sim/fltest.py` makes the test cartridge and
+`FLASH=1 ROM=fltest.sfc sim/build.sh` runs it against a model of the flash
+chip (`sim/main.cpp`), which also counts any write outside the slot.

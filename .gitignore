@@ -1,6 +1,7 @@
 build/
 fw/build/
 fw/build_sim/
+fw/build_simfl/
 sim/build/
 vivado/build/
 *.jou
