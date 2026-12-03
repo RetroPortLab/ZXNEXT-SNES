@@ -10,6 +10,13 @@
 // = 30 clocks of clk_fl (83.1 MHz).  READ ONLY: this module can only send
 // that one command.
 //
+// Continuous reads (the flash's "performance enhance" mode): when a read's
+// enhance bits are A5, the next read starts at the address, with no
+// command: 22 clocks, 16 up to the first byte.  The mode ends with a read
+// whose enhance bits are 00 (or, from the firmware, a byte of FF).  While it
+// lasts the flash takes anything sent to it as an address, so the FPGA must
+// not be reloaded before it is ended.
+//
 // How long the data takes to come back (the clock out through STARTUPE2,
 // the flash's own delay, the way in) is what the test measures: D3..D0 are
 // sampled on both edges of clk_fl through the 8 data clocks, and the
@@ -17,6 +24,8 @@
 //
 // Firmware side (clk_sys), on the host port's spare "Akiko" registers:
 //   AK_CS [0]      1: the flash pins belong to this module
+//         [1]      the read has no command (the flash is in continuous mode)
+//         [2]      enhance bits A5 (stay in / enter continuous mode), else 00
 //   AK_DATA write  the address, high word then low word; the second starts
 //   AK_STATUS [0]  busy
 //   AK_DATA read   4 words: samples at rising edges (first nibble in bits
@@ -85,7 +94,7 @@ always @(negedge clk_fl) begin
 	case (n)
 		6'd0: begin
 			q_cs_n <= 1; sck_en <= 0; q_oe <= 0;
-			if (start_s[2] ^ start_s[1]) begin q_cs_n <= 0; cmd <= 8'hEC; sh <= addr; n <= 6'd1; end
+			if (start_s[2] ^ start_s[1]) begin q_cs_n <= 0; cmd <= 8'hEC; sh <= addr; n <= ak_cs[1] ? 6'd9 : 6'd1; end
 		end
 		6'd32: begin sck_en <= 0; n <= 6'd33; end
 		6'd33: begin q_cs_n <= 1; done_t <= ~done_t; n <= 6'd0; end
@@ -98,8 +107,8 @@ always @(negedge clk_fl) begin
 			else if (n <= 6'd16) begin                 // 9..16: the address
 				q_oe <= 4'b1111; q_do <= sh[31:28]; sh <= {sh[27:0], 4'd0};
 			end
-			else if (n <= 6'd18) begin                 // 17..18: enhance bits, 00
-				q_oe <= 4'b1111; q_do <= 4'd0;
+			else if (n <= 6'd18) begin                 // 17..18: enhance bits, A5 or 00
+				q_oe <= 4'b1111; q_do <= !ak_cs[2] ? 4'h0 : (n == 6'd17) ? 4'hA : 4'h5;
 			end
 			else q_oe <= 4'b0000;                      // 19..22 turn round, 23..30 data
 			// samples at the falling edges after clocks 22..29
