@@ -1,8 +1,9 @@
 // SNESNext core: MiSTer's SNES (srg320) with the Next's I/O.
 //
 //   SNES          the console (5A22 CPU, PPUs, SPC700 + DSP), MiSTer VHDL
-//   DSP_LHRomMap  the cartridge: LoROM / HiROM / ExHiROM (+ DSP-1..4,
-//                 OBC1, S-RTC when built with USE_DSPN)
+//   DSP_LHRomMap  the ordinary cartridge: LoROM / HiROM / ExHiROM, with
+//                 DSP-1..4, OBC1 and S-RTC
+//   GSUMap        the Super FX cartridge (GSU), its ROM and its RAM
 //   host_soc      PicoRV32 control CPU: SD card, menu, loads ROMs into SRAM
 //   SRAM          ROM, work RAM and cartridge save RAM
 //   block RAM     64 KB video RAM, 64 KB sound RAM
@@ -26,7 +27,7 @@
 //
 // SRAM (4 MB, byte addresses):
 //   0x000000  ROM (up to 3.75 MB)
-//   0x3C0000  cartridge save RAM (up to 128 KB)
+//   0x3C0000  the cartridge's RAM (save RAM up to 128 KB; the Super FX works in its 64 KB)
 //   0x3E0000  work RAM (128 KB)
 //
 // GPL-3.0
@@ -432,20 +433,30 @@ always @(posedge clk_sys) begin
 	end
 end
 
+// ------------------------------------------------------------------ cartridges
+// Two are built: the ordinary one (LoROM / HiROM / ExHiROM, with DSP-1..4,
+// OBC1 and S-RTC) and the Super FX one.  The ROM type picks (MiSTer's 7x is
+// the Super FX); the other is held in reset.
+wire        gsu_sel = (rom_type[7:4] == 4'h7);
+
+wire [23:0] L_ROM_ADDR;
+wire        L_ROM_CE_N;
+wire [19:0] L_BSRAM_ADDR;
+wire  [7:0] L_BSRAM_D, L_DO;
+wire        L_BSRAM_CE_N, L_BSRAM_WE_N, L_IRQ_N;
+
 `ifdef SIM
-DSP_LHRomMap cart          // the simulation's copy is GHDL output with USE_DSPn fixed
-`elsif USE_DSPN
-DSP_LHRomMap #(.USE_DSPn(1'b1)) cart
+DSP_LHRomMap lhrom          // the simulation's copy is GHDL output with USE_DSPn fixed
 `else
-DSP_LHRomMap #(.USE_DSPn(1'b0)) cart
+DSP_LHRomMap #(.USE_DSPn(1'b1)) lhrom
 `endif
 (
 	.MCLK        (clk_snes),
-	.RST_N       (rst_n),
+	.RST_N       (rst_n & ~gsu_sel),
 	.ENABLE      (1'b1),
 	.CA          (CA),
 	.DI          (DO),
-	.DO          (DI),
+	.DO          (L_DO),
 	.CPURD_N     (CPURD_N),
 	.CPUWR_N     (CPUWR_N),
 	.PA          (PA),
@@ -456,18 +467,18 @@ DSP_LHRomMap #(.USE_DSPn(1'b0)) cart
 	.SYSCLKF_CE  (SYSCLKF_CE),
 	.SYSCLKR_CE  (SYSCLKR_CE),
 	.REFRESH     (REFRESH),
-	.IRQ_N       (IRQ_N),
-	.ROM_ADDR    (ROM_ADDR),
+	.IRQ_N       (L_IRQ_N),
+	.ROM_ADDR    (L_ROM_ADDR),
 	.ROM_Q       ({8'hFF, ROM_QB}),
-	.ROM_CE_N    (ROM_CE_N),
-	.ROM_OE_N    (ROM_OE_N),
-	.ROM_WORD    (ROM_WORD),
-	.BSRAM_ADDR  (BSRAM_ADDR),
-	.BSRAM_D     (BSRAM_D),
+	.ROM_CE_N    (L_ROM_CE_N),
+	.ROM_OE_N    (),
+	.ROM_WORD    (),
+	.BSRAM_ADDR  (L_BSRAM_ADDR),
+	.BSRAM_D     (L_BSRAM_D),
 	.BSRAM_Q     (BSRAM_Q),
-	.BSRAM_CE_N  (BSRAM_CE_N),
-	.BSRAM_OE_N  (BSRAM_OE_N),
-	.BSRAM_WE_N  (BSRAM_WE_N),
+	.BSRAM_CE_N  (L_BSRAM_CE_N),
+	.BSRAM_OE_N  (),
+	.BSRAM_WE_N  (L_BSRAM_WE_N),
 	.MAP_ACTIVE  (),
 	.MAP_CTRL    (rom_type),
 	.ROM_MASK    (rom_mask),
@@ -486,6 +497,75 @@ DSP_LHRomMap #(.USE_DSPn(1'b0)) cart
 	.SS_DI       (8'd0),
 	.SS_DO       ()
 );
+
+wire gsu_rom_rdy, gsu_ram_rdy;       // to the GSU: the byte it waits for is there / its write is done
+wire gsu_rom_req, gsu_ram_req;       // the GSU waits for a byte of ROM / RAM
+wire gsu_rom, gsu_ram;               // the GSU has the ROM / the RAM (the SNES is shut out)
+wire snes_rom_sel, snes_ram_sel;     // the SNES address is in the Super FX cartridge's ROM / RAM
+wire [22:0] G_ROM_ADDR;
+wire [19:0] G_BSRAM_ADDR;
+wire  [7:0] G_BSRAM_D, G_DO;
+wire        G_BSRAM_CE_N, G_BSRAM_WE_N, G_IRQ_N;
+
+GSUMap gsumap
+(
+	.MCLK        (clk_snes),
+	.RST_N       (rst_n),
+	.ENABLE      (1'b1),
+	.CA          (CA),
+	.DI          (DO),
+	.DO          (G_DO),
+	.CPURD_N     (CPURD_N),
+	.CPUWR_N     (CPUWR_N),
+	.PA          (PA),
+	.PARD_N      (PARD_N),
+	.PAWR_N      (PAWR_N),
+	.ROMSEL_N    (ROMSEL_N),
+	.RAMSEL_N    (RAMSEL_N),
+	.SYSCLKF_CE  (SYSCLKF_CE),
+	.SYSCLKR_CE  (SYSCLKR_CE),
+	.REFRESH     (REFRESH),
+	.IRQ_N       (G_IRQ_N),
+	.ROM_ADDR    (G_ROM_ADDR),
+	.ROM_Q       ({8'hFF, ROM_QB}),
+	.ROM_CE_N    (),
+	.ROM_OE_N    (),
+	.ROM_WORD    (),
+	.BSRAM_ADDR  (G_BSRAM_ADDR),
+	.BSRAM_D     (G_BSRAM_D),
+	.BSRAM_Q     (BSRAM_Q),
+	.BSRAM_CE_N  (G_BSRAM_CE_N),
+	.BSRAM_OE_N  (),
+	.BSRAM_WE_N  (G_BSRAM_WE_N),
+	.MAP_ACTIVE  (),
+	.MAP_CTRL    (rom_type),
+	.ROM_MASK    (rom_mask),
+	.BSRAM_MASK  (ram_mask),
+	.TURBO       (1'b0),
+	.FASTROM     (1'b1),
+	.ROM_RDY     (gsu_rom_rdy),
+	.RAM_RDY     (gsu_ram_rdy),
+	.ROM_REQ     (gsu_rom_req),
+	.RAM_REQ     (gsu_ram_req),
+	.GSU_ROM     (gsu_rom),
+	.GSU_RAM     (gsu_ram),
+	.SNES_ROM_SEL(snes_rom_sel),
+	.SNES_RAM_SEL(snes_ram_sel),
+	.SS_BUSY     (1'b0),
+	.SS_WR       (1'b0),
+	.SS_DO       ()
+);
+
+assign ROM_ADDR   = gsu_sel ? {1'b0, G_ROM_ADDR} : L_ROM_ADDR;
+assign BSRAM_ADDR = gsu_sel ? G_BSRAM_ADDR : L_BSRAM_ADDR;
+assign BSRAM_D    = gsu_sel ? G_BSRAM_D    : L_BSRAM_D;
+assign BSRAM_CE_N = gsu_sel ? G_BSRAM_CE_N : L_BSRAM_CE_N;
+assign BSRAM_WE_N = gsu_sel ? G_BSRAM_WE_N : L_BSRAM_WE_N;
+assign DI         = gsu_sel ? G_DO         : L_DO;
+assign IRQ_N      = gsu_sel ? G_IRQ_N      : L_IRQ_N;
+// the SNES's own use of the cartridge's ROM / RAM this cycle
+wire cart_rom_sel = gsu_sel ? (snes_rom_sel & ~gsu_rom) : ~L_ROM_CE_N;
+wire cart_ram_sel = gsu_sel ? (snes_ram_sel & ~gsu_ram) : ~L_BSRAM_CE_N;
 
 // ------------------------------------------------------------------ video RAM
 // two 32 KB halves (the PPU reads both bytes of a word at once); a read
@@ -532,6 +612,15 @@ assign ARAM_Q = aram_q;
 // ... 2 master clocks after SYSCLKR_CE.  The control CPU's port gets the slot just after
 // SYSCLKF_CE when no write is waiting (or any time while the console is
 // held), so it never delays a read.
+//
+// The Super FX uses the same SRAM for its ROM and its RAM, in the time the
+// console leaves.  It asks (gsu_rom_req / gsu_ram_req, or a write) and waits
+// for the answer (gsu_rom_rdy / gsu_ram_rdy) in place of counting cycles as
+// it does with MiSTer's memories.  ROM_QB and BSRAM_Q are tagged with the
+// address they were read from; "ready" is the tag matching the address the
+// GSU has out.  One of its accesses is never started when the console is
+// about to read or write (SYSCLKR_CE / SYSCLKF_CE seen coming), so the
+// console's own timing is as without it.
 localparam BSRAM_BASE = 22'h3C0000, WRAM_BASE = 22'h3E0000;
 
 // the part of the ROM beyond its highest power of two is mirrored (MiSTer's
@@ -560,7 +649,7 @@ always @(posedge clk_snes) begin
 		ww_req <= ~WRAM_CE_N & ~WRAM_WE_N;
 		ww_a   <= WRAM_ADDR;
 		ww_d   <= WRAM_D;
-		bw_req <= ~BSRAM_CE_N & ~BSRAM_WE_N & |ram_mask;
+		bw_req <= cart_ram_sel & ~BSRAM_WE_N & |ram_mask;
 		bw_a   <= BSRAM_ADDR & ram_mask[19:0];
 		bw_d   <= BSRAM_D;
 	end
@@ -573,19 +662,37 @@ reg        rd_rom = 0, rd_wram = 0, rd_bsram = 0;
 reg [21:0] rr_a = 0, rw_a = 0, rb_a = 0;
 
 localparam S_IDLE = 0, S_RD1 = 1, S_RD2 = 2, S_WR1 = 3, S_WR2 = 4, S_WR3 = 5;
-localparam C_ROM = 0, C_WRAM = 1, C_BSRAM = 2, C_HOST = 3;
+localparam C_ROM = 0, C_WRAM = 1, C_BSRAM = 2, C_HOST = 3, C_GWR = 4;
 reg  [2:0] st = S_IDLE;
-reg  [1:0] who = C_ROM;
+reg  [2:0] who = C_ROM;
 reg        sel_hi = 0;
 reg  [1:0] tst_s = 0;
 reg        tst_busy = 0;
 
-// (speculative: whatever the address selects, read or not)
-wire rom_req   = ~ROM_CE_N;
-// (but not what the cycle writes: a DMA from the save RAM to $2180 selects
-// both it and the work RAM, and a read of each does not fit in the cycle)
+// (speculative: whatever the address selects, read or not; but not what
+// the cycle writes.  A DMA from the cartridge's RAM to $2180 selects both
+// that RAM and the work RAM: a read of each would not fit in the cycle, and
+// only the first is wanted.  Star Fox 2 moves its data that way.)
+wire rom_req   = cart_rom_sel;
 wire wram_rdq  = ~WRAM_CE_N & WRAM_WE_N;
-wire bsram_rdq = ~BSRAM_CE_N & CPUWR_N & |ram_mask;
+wire bsram_rdq = cart_ram_sel & CPUWR_N & |ram_mask;
+
+// the Super FX's side
+wire [21:0] g_ram_a = BSRAM_BASE + (BSRAM_ADDR & ram_mask[19:0]);
+reg  [21:0] acc_a = 0;            // the address of the read in hand
+reg  [21:0] rq_a = 0, bq_a = 0;   // where ROM_QB / BSRAM_Q were read from
+reg         rq_valid = 0, bq_valid = 0;
+reg         gw_done = 0;          // the GSU's write (its write enable still low) is done
+assign gsu_rom_rdy = rq_valid && rq_a == rom_pa;
+wire   bq_hit      = bq_valid && bq_a == g_ram_a;
+assign gsu_ram_rdy = BSRAM_WE_N ? bq_hit : gw_done;
+wire g_wr  = gsu_ram & ~BSRAM_CE_N & ~BSRAM_WE_N & ~gw_done & |ram_mask;
+wire g_rrd = gsu_ram_req & ~bq_hit & |ram_mask;
+wire g_ord = gsu_rom_req & ~gsu_rom_rdy;
+// the console is about to use the SRAM: within two clk_sys of its request
+wire snes_soon = ((SYSCLKR_CE | (r_tog ^ r_s[0]) | (r_s[1] ^ r_s[0])) & (rom_req | wram_rdq | bsram_rdq)) |
+                 (SYSCLKF_CE & ((~WRAM_CE_N & ~WRAM_WE_N) | (cart_ram_sel & ~BSRAM_WE_N))) |
+                 (((f_tog ^ f_s[0]) | (f_s[1] ^ f_s[0])) & (ww_req | bw_req));
 
 always @(posedge clk_sys) begin
 	tst_s <= {tst_s[0], tst_req_t};
@@ -607,6 +714,7 @@ always @(posedge clk_sys) begin
 		rd_bsram <= bsram_rdq; rb_a <= BSRAM_BASE + (BSRAM_ADDR & ram_mask[19:0]);
 	end
 	if (!rst_n) begin rd_rom <= 0; rd_wram <= 0; rd_bsram <= 0; w_wram <= 0; w_bsram <= 0; end
+	if (BSRAM_WE_N | !rst_n) gw_done <= 0;
 
 	case (st)
 		S_IDLE: begin
@@ -622,6 +730,7 @@ always @(posedge clk_sys) begin
 				end
 				else begin
 					w_bsram <= 0;
+					bq_valid <= 0;
 					who <= C_BSRAM;
 					sram_a <= (BSRAM_BASE + bw_a) >> 1;
 					sram_dout <= {bw_d, bw_d};
@@ -631,9 +740,9 @@ always @(posedge clk_sys) begin
 				st <= S_WR1;
 			end
 			else if (rd_rom | rd_wram | rd_bsram) begin
-				if (rd_rom)       begin rd_rom   <= 0; who <= C_ROM;   sram_a <= rr_a[21:1]; sel_hi <= rr_a[0]; end
+				if (rd_rom)       begin rd_rom   <= 0; who <= C_ROM;   sram_a <= rr_a[21:1]; sel_hi <= rr_a[0]; acc_a <= rr_a; rq_valid <= 0; end
 				else if (rd_wram) begin rd_wram  <= 0; who <= C_WRAM;  sram_a <= rw_a[21:1]; sel_hi <= rw_a[0]; end
-				else              begin rd_bsram <= 0; who <= C_BSRAM; sram_a <= rb_a[21:1]; sel_hi <= rb_a[0]; end
+				else              begin rd_bsram <= 0; who <= C_BSRAM; sram_a <= rb_a[21:1]; sel_hi <= rb_a[0]; acc_a <= rb_a; bq_valid <= 0; end
 				sram_oe_n <= 0;
 				st <= S_RD1;
 			end
@@ -650,14 +759,38 @@ always @(posedge clk_sys) begin
 					st <= S_RD1;
 				end
 			end
+			else if (rst_n && !snes_soon) begin
+				// the Super FX: a write, a byte of its RAM, a byte of its ROM
+				if (g_wr) begin
+					who <= C_GWR;
+					bq_valid <= 0;
+					sram_a <= g_ram_a[21:1];
+					sram_dout <= {BSRAM_D, BSRAM_D};
+					sram_ub_n <= ~g_ram_a[0]; sram_lb_n <= g_ram_a[0];
+					sram_dout_en <= 1;
+					st <= S_WR1;
+				end
+				else if (g_rrd) begin
+					who <= C_BSRAM; bq_valid <= 0;
+					sram_a <= g_ram_a[21:1]; sel_hi <= g_ram_a[0]; acc_a <= g_ram_a;
+					sram_oe_n <= 0;
+					st <= S_RD1;
+				end
+				else if (g_ord) begin
+					who <= C_ROM; rq_valid <= 0;
+					sram_a <= rom_pa[21:1]; sel_hi <= rom_pa[0]; acc_a <= rom_pa;
+					sram_oe_n <= 0;
+					st <= S_RD1;
+				end
+			end
 		end
 		S_RD1: st <= S_RD2;
 		S_RD2: begin
 			sram_oe_n <= 1;
 			case (who)
-				C_ROM:   ROM_QB  <= sel_hi ? sram_din[15:8] : sram_din[7:0];
+				C_ROM:   begin ROM_QB  <= sel_hi ? sram_din[15:8] : sram_din[7:0]; rq_a <= acc_a; rq_valid <= 1; end
 				C_WRAM:  WRAM_Q  <= sel_hi ? sram_din[15:8] : sram_din[7:0];
-				C_BSRAM: BSRAM_Q <= sel_hi ? sram_din[15:8] : sram_din[7:0];
+				C_BSRAM: begin BSRAM_Q <= sel_hi ? sram_din[15:8] : sram_din[7:0]; bq_a <= acc_a; bq_valid <= 1; end
 				default: begin tst_rdata <= sram_din; tst_busy <= 0; tst_ack_t <= tst_req_t; end
 			endcase
 			st <= S_IDLE;
@@ -667,10 +800,12 @@ always @(posedge clk_sys) begin
 		S_WR3: begin
 			sram_dout_en <= 0;
 			if (who == C_HOST) begin tst_busy <= 0; tst_ack_t <= tst_req_t; end
+			if (who == C_GWR && !BSRAM_WE_N) gw_done <= 1;
 			st <= S_IDLE;
 		end
 		default: st <= S_IDLE;
 	endcase
+	if (!rst_n) begin rq_valid <= 0; bq_valid <= 0; end
 end
 
 // ------------------------------------------------------------------ pads

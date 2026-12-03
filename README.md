@@ -2,13 +2,14 @@
 
 SNESNext turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.8.
+version 0.9.
 
 | | |
 | --- | --- |
 | Games | LoROM, HiROM and ExHiROM cartridges (`.sfc`, `.smc`; a 512-byte copier header is skipped) up to 3.75 MB, with battery saves (`.srm`) |
 | Special chips | DSP-1, DSP-1B, DSP-2, DSP-3, DSP-4 (Super Mario Kart, Pilotwings ...) and OBC1. The DSP games need the chip's own ROM in `/snes`: `dsp1.rom` or `dsp1b.rom` (either works for both), `dsp2.rom`, `dsp3.rom`, `dsp4.rom` (8192 bytes each, the files other emulators use) |
-| Not built | Super FX, SA-1, CX4, S-DD1, SPC7110, ST010/ST011 (no room in the KS3's FPGA); the menu says so when you load one |
+| Super FX | Star Fox, Stunt Race FX, Vortex, Dirt Trax FX, Yoshi's Island, Doom, Winter Gold, Star Fox 2 ... (from 0.9; it was the separate SNESNext FX core before) |
+| Not built | SA-1, CX4, S-DD1, SPC7110, ST010/ST011 (no room in the KS3's FPGA); the menu says so when you load one |
 | Video | HDMI at 720 x 480 (default) or 1280 x 720, 60 Hz (50 Hz for PAL games), with sound; VGA at 31 kHz, or 15 kHz RGB for SCART |
 | Controls | Two Next joystick ports (Atari 2-button sticks or Mega Drive 3/6-button pads), Next keyboard, PS/2 keyboard |
 
@@ -83,3 +84,17 @@ The menu firmware comes ready-built (`fw/hex/fw_?.hex`); `make` in `fw/`
 ## Licence
 
 GPL v3, as the MiSTer core.
+
+## The Super FX
+
+`rtl/chip/GSU/` is MiSTer's GSU. `GSU.vhd` is MiSTer's file passed through
+`tools/gsu_port.py`, which splits the three processes clocked on both edges
+into one per edge (Vivado needs that) and makes each ROM and RAM access wait
+for a "ready" from the memory. The game's ROM, the Super FX's 64 KB of RAM
+and the SNES's work RAM are all in the Next's one SRAM, so
+`next/snesnext_core.v` gives the Super FX the SRAM whenever the SNES is not
+about to use it. Both cartridges (the ordinary one with the DSP chips, and
+the Super FX one) are built; the game's type picks one.
+
+`python3 sim/fxtest.py 1` and `python3 sim/lotest.py` make small test
+cartridges for the simulation (the screen goes green when all is well).

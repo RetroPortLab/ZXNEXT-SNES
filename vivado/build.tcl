@@ -18,7 +18,8 @@ set name snesnext
 puts "SNESNext: SNES build"
 file mkdir $out
 
-# ---- sources: the SNES (VHDL, from MiSTer's SNES by srg320)
+# ---- sources: the SNES and the Super FX (VHDL, from MiSTer's SNES by srg320;
+# chip/GSU/GSU.vhd is MiSTer's file through tools/gsu_port.py)
 set rtl $root/rtl
 read_vhdl [list \
 	$rtl/snes_ram.vhd $rtl/CEGen.vhd \
@@ -27,7 +28,8 @@ read_vhdl [list \
 	$rtl/SPC700/SPC700_pkg.vhd $rtl/SPC700/AddrGen.vhd $rtl/SPC700/AddSub.vhd $rtl/SPC700/ALU.vhd \
 	$rtl/SPC700/BCDAdj.vhd $rtl/SPC700/MCode.vhd $rtl/SPC700/MulDiv.vhd $rtl/SPC700/SPC700.vhd \
 	$rtl/SWRAM.vhd $rtl/SMP.vhd $rtl/PPU_PKG.vhd $rtl/PPU.vhd $rtl/CPU.vhd $rtl/DSP_PKG.vhd $rtl/DSP.vhd $rtl/SNES.vhd \
-	$rtl/chip/SRTC.vhd $rtl/chip/DSP/DSPn.vhd $rtl/chip/DSP/OBC1.vhd $rtl/chip/DSP/DSP_LHRomMap.vhd ]
+	$rtl/chip/SRTC.vhd $rtl/chip/DSP/DSPn.vhd $rtl/chip/DSP/OBC1.vhd $rtl/chip/DSP/DSP_LHRomMap.vhd \
+	$rtl/chip/GSU/GSU_PKG.vhd $rtl/chip/GSU/GSU.vhd $rtl/chip/GSU/GSUMap.vhd ]
 
 # ---- the Next side
 read_verilog [list \
@@ -58,7 +60,7 @@ read_xdc $root/vivado/snesnext_ks3.xdc
 cd $out
 
 # ---- synthesis
-synth_design -top snesnext_top -part $part -flatten_hierarchy rebuilt -directive Default -verilog_define FW_BANKED -verilog_define USE_DSPN
+synth_design -top snesnext_top -part $part -flatten_hierarchy rebuilt -directive Default -verilog_define FW_BANKED
 write_checkpoint -force $out/post_synth.dcp
 report_utilization -file $out/utilization_synth.rpt
 # (per module too, so a design that won't place can still be read)

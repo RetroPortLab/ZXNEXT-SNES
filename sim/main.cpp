@@ -8,6 +8,7 @@
 #include <vector>
 #include <string>
 #include "Vtb.h"
+#include "Vtb___024root.h"
 #include "verilated.h"
 #include "hdmi_decode.h"
 static Hdmi hdmi;
@@ -310,6 +311,9 @@ int main(int argc, char **argv)
 		if (sys_cycles / 43182.0 > max_ms) break;
 	}
 	video.save("frame.ppm");
+	{ // the cartridge's RAM (SRAM byte 0x3C0000 on), for the Super FX test cartridge
+	  auto rb = [&](uint32_t o) { uint16_t w = top->rootp->tb__DOT__mem[(0x3C0000 + o) >> 1]; return (o & 1) ? w >> 8 : w & 0xFF; };
+	  printf("[tb] cart RAM 0100: %02X %02X %02X %02X %02X %02X  2000: %02X %02X\n", rb(0x100), rb(0x101), rb(0x102), rb(0x103), rb(0x104), rb(0x105), rb(0x2000), rb(0x2001)); }
 	printf("[tb] audio: largest PSG sample %d\n", pcm_max);
 	printf("[tb] hdmi: %llu packets, %llu bad ECC, %llu bad structure; ACR %llu (N %u CTS %u), audio %llu (%zu samples), AVI %llu, SPD %llu, audio infoframe %llu\n",
 	       (unsigned long long)hdmi.packets, (unsigned long long)hdmi.bad_ecc, (unsigned long long)hdmi.bad_structure,

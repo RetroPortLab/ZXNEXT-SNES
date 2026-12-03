@@ -351,3 +351,65 @@ begin
 	end process;
 	q <= mem(to_integer(unsigned(rdaddress))) when cs = '1' else (others => '1');
 end architecture;
+
+
+-- two ports with a clock each (the Super FX's 512-byte code cache: port a
+-- is read on the falling edge of the clock port b uses).  Port a only reads
+-- (the GSU never writes through it).
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity dpram_difclk is
+	generic (
+		addr_width_a  : integer := 8;
+		data_width_a  : integer := 8;
+		addr_width_b  : integer := 8;
+		data_width_b  : integer := 8;
+		mem_init_file : string := " "
+	);
+	port (
+		clock0    : in  std_logic;
+		clock1    : in  std_logic;
+		address_a : in  std_logic_vector(addr_width_a-1 downto 0);
+		data_a    : in  std_logic_vector(data_width_a-1 downto 0) := (others => '0');
+		enable_a  : in  std_logic := '1';
+		wren_a    : in  std_logic := '0';
+		q_a       : out std_logic_vector(data_width_a-1 downto 0);
+		cs_a      : in  std_logic := '1';
+		address_b : in  std_logic_vector(addr_width_b-1 downto 0) := (others => '0');
+		data_b    : in  std_logic_vector(data_width_b-1 downto 0) := (others => '0');
+		enable_b  : in  std_logic := '1';
+		wren_b    : in  std_logic := '0';
+		q_b       : out std_logic_vector(data_width_b-1 downto 0);
+		cs_b      : in  std_logic := '1'
+	);
+end entity;
+
+architecture rtl of dpram_difclk is
+	type mem_t is array(0 to 2**addr_width_a-1) of std_logic_vector(data_width_a-1 downto 0);
+	signal mem : mem_t := (others => (others => '0'));
+	signal qa, qb : std_logic_vector(data_width_a-1 downto 0);
+begin
+	process(clock0) begin
+		if rising_edge(clock0) then
+			if enable_a = '1' then
+				qa <= mem(to_integer(unsigned(address_a)));
+			end if;
+		end if;
+	end process;
+	process(clock1) begin
+		if rising_edge(clock1) then
+			if enable_b = '1' then
+				if wren_b = '1' and cs_b = '1' then
+					mem(to_integer(unsigned(address_b))) <= data_b;
+					qb <= data_b;
+				else
+					qb <= mem(to_integer(unsigned(address_b)));
+				end if;
+			end if;
+		end if;
+	end process;
+	q_a <= qa when cs_a = '1' else (others => '1');
+	q_b <= qb when cs_b = '1' else (others => '1');
+end architecture;

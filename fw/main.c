@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.8"
+#define VERSION "SNESNext 0.9"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -186,10 +186,13 @@ static uint32_t sav_size;
 static __attribute__((noinline)) void sav_load(const char *rom)
 {
 	FIL f; UINT n;
-	strlcpy_(sav_path, rom, sizeof(sav_path));
-	char *e = strrchr(sav_path, '.'); if (e) strcpy(e, ".srm"); else strlcat_(sav_path, ".srm", sizeof(sav_path));
+	sav_path[0] = 0;
+	if (rom) {
+		strlcpy_(sav_path, rom, sizeof(sav_path));
+		char *e = strrchr(sav_path, '.'); if (e) strcpy(e, ".srm"); else strlcat_(sav_path, ".srm", sizeof(sav_path));
+	}
 	uint32_t a = 0;
-	if (f_open(&f, sav_path, FA_READ) == FR_OK) {
+	if (rom && f_open(&f, sav_path, FA_READ) == FR_OK) {
 		while (a < sav_size) {
 			UINT want = sav_size - a > sizeof(scratch) ? sizeof(scratch) : sav_size - a;
 			if (f_read(&f, scratch, want, &n) != FR_OK || !n) break;
@@ -293,16 +296,25 @@ static __attribute__((noinline)) int detect(FIL *f, uint32_t skip, uint32_t size
 	uint8_t z = 15; uint32_t s = size - 1;
 	if (!(s & 0xFF000000)) while (!(s & 0x1000000)) { z--; s <<= 1; }
 	*type = (addr == 0x00ffc0) ? 1 : (addr == 0x40ffc0) ? 2 : 0;
-	// special chips: DSP-1..4 and OBC1 are built (MiSTer's type codes);
-	// the others have no hardware here
+	// special chips: Super FX, DSP-1..4 and OBC1 are built (MiSTer's type
+	// codes); the others have no hardware here
 	uint8_t m = h[H_MAPPER], t = h[H_ROMTYPE];
 	*chip = 0;
-	if ((m == 0x20 && (t == 0x13 || t == 0x14 || t == 0x15 || t == 0x1a)) ||
-	    (m == 0x23 && t >= 0x32 && t <= 0x35)) { *why = "Super FX / SA-1: not built"; return 0; }
+	if (m == 0x23 && t >= 0x32 && t <= 0x35) { *why = "SA-1: not built"; return 0; }
 	if ((m == 0x20 && t == 0xf3) || (m == 0x32 && (t == 0x43 || t == 0x45)) || (m == 0x3a && (t == 0xf5 || t == 0xf9)))
 		{ *why = "CX4 / S-DD1 / SPC7110: not built"; return 0; }
 	if (m == 0x30 && t == 0xf6) { *why = "ST010 / ST011: not built"; return 0; }
-	if (m == 0x20 && t == 0x03) { *type |= 0x84; *chip = 1; }                         // DSP-1
+	if (m == 0x20 && (t == 0x13 || t == 0x14 || t == 0x15 || t == 0x1a) && addr == 0x007fc0) {
+		// Super FX.  The save file's size: 32 KB, or what a new-style header
+		// says (64 KB at most); a battery keeps the RAM in types 15 and 1A,
+		// otherwise there is no save (rs 0).  (The Super FX itself always
+		// gets 64 KB, as in MiSTer: see load_rom)
+		*type = 0x70;
+		rs = 5;
+		if (h[H_COMPANY] == 0x33) { rs = file_byte(addr - 3); if (rs < 5 || rs > 6) rs = rs > 6 && rs < 9 ? 6 : 5; }
+		if (t != 0x15 && t != 0x1a) rs = 0;
+	}
+	else if (m == 0x20 && t == 0x03) { *type |= 0x84; *chip = 1; }                    // DSP-1
 	else if ((m == 0x21 && t == 0x03) || (m == 0x30 && t == 0x05 && h[H_COMPANY] != 0xb2) ||
 	         (m == 0x31 && (t == 0x03 || t == 0x05))) { *type |= 0x80; *chip = 2; }   // DSP-1B
 	else if (m == 0x20 && t == 0x05) { *type |= 0x90; *chip = 3; }                    // DSP-2
@@ -418,7 +430,10 @@ static int load_rom(const char *path)
 
 	// a size that isn't a power of two: the part above the highest power of
 	// two repeats (as a power of two itself, the largest that fits)
-	uint32_t c = (uint32_t)type | ((uint32_t)romsz << 8) | ((uint32_t)ramsz << 12);
+	// the Super FX always has 64 KB of RAM, whatever the header says (Doom
+	// and Star Fox 2 use all of it; MiSTer does not mask its address either)
+	int gsu = (type & 0xF0) == 0x70;
+	uint32_t c = (uint32_t)type | ((uint32_t)romsz << 8) | ((uint32_t)(gsu ? 6 : ramsz) << 12);
 	uint32_t p2 = 1024u << romsz;
 	if (size != p2) {
 		uint32_t r = size - (p2 >> 1), rk = 0;
@@ -426,9 +441,11 @@ static int load_rom(const char *path)
 		c |= CC_NP2 | (rk << 24);
 	}
 	rom_pal = pal;
-	sav_size = ramsz ? 1024u << ramsz : 0;
+	// (the Super FX's RAM is filled past the save, or all of it without one)
+	sav_size = gsu ? 0x10000 : ramsz ? 1024u << ramsz : 0;
 	wram_fill();
-	if (sav_size) sav_load(path); else sav_path[0] = 0;
+	if (sav_size) sav_load(ramsz ? path : 0); else sav_path[0] = 0;
+	sav_size = ramsz ? 1024u << ramsz : 0;
 
 	cfg_shadow = (cfg_shadow & ~0x0F00FFFFu & ~CC_NP2) | c;
 	core_write();
