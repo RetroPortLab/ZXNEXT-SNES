@@ -7,7 +7,7 @@ G1=(219,219,219); G2=(182,182,182); G3=(146,146,146); G4=(109,109,109); G5=(73,7
 X0, Y0, KX, KY = 15, 140, 0.27, 0.185
 OX = (W - (848 - 15) * KX) / 2 + 14; OY = 8
 def T(p):
-    y = p[1] if p[1] < 440 else 440 + (p[1] - 440) * 0.68   # a slimmer body
+    y = p[1]
     x = p[0] - max(0, 440 - p[1]) * 0.55 * max(0.0, 1 - (p[0] - 15) / 650)           # less of a wedge: the back edge slides left
     return ((x - X0) * KX + OX, (y - Y0) * KY + OY)
 im = Image.new("RGB", (W*S, H*S), (36,36,109)); d = ImageDraw.Draw(im)
@@ -15,21 +15,24 @@ d.rectangle([0, 87*S, W*S, H*S], fill=(0,0,72))
 def P(pts, c): d.polygon([(T(p)[0]*S, T(p)[1]*S) for p in pts], fill=c)
 def L(pts, c, w=0.6): d.line([(T(p)[0]*S, T(p)[1]*S) for p in pts], fill=c, width=max(1, int(w*S)), joint="curve")
 def E(p, r, c): x, y = T(p); d.ellipse([(x-r)*S, (y-r)*S, (x+r)*S, (y+r)*S], fill=c)
-RIGHT = [(750,200),(790,212),(825,238),(845,285),(848,340),(842,400),(815,455),(775,525),(735,590),(690,630),(630,655),(560,668),(500,670)]
-SIL = [(372,140)] + RIGHT + [(450,660),(60,565),(18,500),(30,438)]
+D = 100                                                      # the body's depth: the same all the way round
+def fy(x, f=0.0): return 438 + (x - 30) / 475 * 40 + f * D     # a point on the front face (f = how far down it)
+LIDR = [(750,200),(790,212),(825,238),(845,285),(848,330),(838,395),(790,438),(700,465),(600,474),(505,478)]
+SIL = [(372,140)] + LIDR[:5] + [(x, y + D) for x, y in LIDR[4:]] + [(30,438+D),(30,438)]
 # shadow on the floor
 sh = Image.new("L", im.size, 0)
-ImageDraw.Draw(sh).polygon([((T(p)[0] + 2.5)*S, (88 + (T(p)[1] - 60) * 0.1 + 2)*S) for p in [(30,640),(500,700),(800,640),(850,560),(500,700)]], fill=170)
+ImageDraw.Draw(sh).polygon([((T(p)[0] + 2.5)*S, (T(p)[1] + 2)*S) for p in [(30,438+D),(505,478+D),(838,395+D),(848,330+D),(700,465+D),(505,478+D+30),(30,438+D+30)]], fill=150)
 im.paste(Image.new("RGB", im.size, (0,0,30)), (0,0), sh.filter(ImageFilter.GaussianBlur(2.2*S))); d = ImageDraw.Draw(im)
 P(SIL, G1)
-# right-hand side, a tone down, with its darker lower lip
-P([(540,475),(752,240),(752,200)] + RIGHT[1:] + [(505,478)], G2)
-P([(505,575),(842,405),(815,455),(775,525),(735,590),(690,630),(630,655),(560,668),(500,670)], G3)
-L([(505,575),(842,405)], G2, 0.5)
+# right-hand wall, a tone down, with a darker plinth
+WALL = LIDR[4:]
+P(WALL + [(x, y + D) for x, y in reversed(WALL)], G2)
+P([(x, y + D * 0.72) for x, y in WALL] + [(x, y + D) for x, y in reversed(WALL)], G3)
+L([(x, y + D * 0.72) for x, y in WALL], G2, 0.5)
 # front face and its plinth
 P([(30,438),(118,385),(540,475),(505,478)], G1)
-P([(30,438),(505,478),(500,670),(450,660),(60,565),(18,500)], G1)
-P([(18,500),(60,565),(450,660),(500,670),(500,625),(70,520)], G2)
+P([(30,438),(505,478),(505,478+D),(30,438+D)], G1)
+P([(30,438+D*0.72),(505,478+D*0.72),(505,478+D),(30,438+D)], G2)
 L([(30,438),(505,478)], HI, 0.5)
 # lid: back rim, grey panel
 P([(372,140),(750,200),(752,238),(352,168)], G2)
@@ -53,7 +56,8 @@ P([(466,415),(490,394),(526,402),(520,420),(504,428)], G6)
 cx, cy = (672, 262)
 for dx, dy, c in ((-16,2,(0,182,73)),(-1,-8,(0,73,219)),(15,0,(219,36,0)),(0,10,(255,219,0))): E((cx+dx, cy+dy), 2.3, c)
 # pad sockets, power light
-for q in (((117,524),(214,551),(214,576),(117,550)), ((283,564),(388,593),(388,620),(283,590))):
+def Q(x0, x1): return [(x0, fy(x0, .27)), (x1, fy(x1, .27)), (x1, fy(x1, .70)), (x0, fy(x0, .70))]
+for q in (Q(117, 214), Q(283, 388)):
     P(list(q), G3)
     a, b, c_, d_ = q
     P([(a[0]+4,a[1]+3),(b[0]-4,b[1]+2),(c_[0]-4,c_[1]-3),(d_[0]+4,d_[1]-3)], G5)
@@ -61,5 +65,5 @@ for q in (((117,524),(214,551),(214,576),(117,550)), ((283,564),(388,593),(388,6
     for i in range(1, 8):
         t = i / 8; x = a[0] + (b[0]-a[0])*t; y = (a[1]+d_[1])/2 + ((b[1]+c_[1])/2-(a[1]+d_[1])/2)*t
         if abs(t-0.45) > 0.05: E((x, y), 0.55, G3)
-E((408, 516), 1.1, G4)
+E((408, fy(408, .45)), 1.1, G4)
 im.resize((W,H), Image.LANCZOS).save(sys.argv[1])
