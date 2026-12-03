@@ -582,8 +582,10 @@ reg        tst_busy = 0;
 
 // (speculative: whatever the address selects, read or not)
 wire rom_req   = ~ROM_CE_N;
-wire wram_rdq  = ~WRAM_CE_N;
-wire bsram_rdq = ~BSRAM_CE_N & |ram_mask;
+// (but not what the cycle writes: a DMA from the save RAM to $2180 selects
+// both it and the work RAM, and a read of each does not fit in the cycle)
+wire wram_rdq  = ~WRAM_CE_N & WRAM_WE_N;
+wire bsram_rdq = ~BSRAM_CE_N & CPUWR_N & |ram_mask;
 
 always @(posedge clk_sys) begin
 	tst_s <= {tst_s[0], tst_req_t};

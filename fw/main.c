@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.6"
+#define VERSION "SNESNext 0.7"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
