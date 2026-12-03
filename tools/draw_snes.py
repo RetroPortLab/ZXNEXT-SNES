@@ -1,70 +1,47 @@
-"""Draw the SNES picture for the Next's cores screen (258 x 108): the North
-American console seen from the front and above.  The raised back with the
-cartridge flap, the two rails running to the front with the purple power
-and reset sliders across them, the darker eject channel between, and the
-front face with the two pad sockets.  No logos or lettering.
-Drawn 8x larger, then reduced."""
+"""The Super Famicom for the Next's cores screen (258 x 108), drawn flat like the other cores' pictures."""
 import sys
 from PIL import Image, ImageDraw, ImageFilter
 S = 8; W, H = 258, 108
-G1 = (219, 219, 219); G2 = (182, 182, 182); G3 = (146, 146, 146); G4 = (109, 109, 109)
-G5 = (73, 73, 73); G6 = (36, 36, 36); HI = (255, 255, 255)
-PUR = (109, 73, 182); PUR_D = (73, 36, 146); PUR_L = (146, 109, 219)
-im = Image.new("RGB", (W * S, H * S), (36, 36, 109)); d = ImageDraw.Draw(im)
-d.rectangle([0, 88 * S, W * S, H * S], fill=(0, 0, 72))
-def P(pts, c): d.polygon([(x * S, y * S) for x, y in pts], fill=c)
-def L(pts, c, w=0.6): d.line([(x * S, y * S) for x, y in pts], fill=c, width=max(1, int(w * S)))
-def R(x0, y0, x1, y1, c, r=1.5): d.rounded_rectangle([x0 * S, y0 * S, x1 * S, y1 * S], radius=r * S, fill=c)
-
+G1=(219,219,219); G2=(182,182,182); G3=(146,146,146); G4=(109,109,109); G5=(73,73,73); G6=(36,36,36); HI=(255,255,255)
+im = Image.new("RGB", (W*S, H*S), (36,36,109)); d = ImageDraw.Draw(im)
+d.rectangle([0, 86*S, W*S, H*S], fill=(0,0,72))
+def P(pts, c): d.polygon([(x*S, y*S) for x, y in pts], fill=c)
+def L(pts, c, w=0.6): d.line([(x*S, y*S) for x, y in pts], fill=c, width=max(1,int(w*S)))
+def R(x0,y0,x1,y1,c,r=1.5): d.rounded_rectangle([x0*S,y0*S,x1*S,y1*S], radius=r*S, fill=c)
+def E(x,y,r,c): d.ellipse([(x-r)*S,(y-r)*S,(x+r)*S,(y+r)*S], fill=c)
 # shadow
 sh = Image.new("L", im.size, 0)
-ImageDraw.Draw(sh).polygon([(40 * S, 92 * S), (218 * S, 92 * S), (224 * S, 100 * S), (34 * S, 100 * S)], fill=170)
-im.paste(Image.new("RGB", im.size, (0, 0, 30)), (0, 0), sh.filter(ImageFilter.GaussianBlur(2 * S)))
-d = ImageDraw.Draw(im)
+ImageDraw.Draw(sh).polygon([(26*S,88*S),(240*S,88*S),(250*S,99*S),(16*S,99*S)], fill=170)
+im.paste(Image.new("RGB", im.size, (0,0,30)), (0,0), sh.filter(ImageFilter.GaussianBlur(2*S))); d = ImageDraw.Draw(im)
 
-# back deck, then the raised cartridge section with its flap
-P([(72, 5), (186, 5), (190, 18), (68, 18)], G2)
-L([(72, 5), (186, 5)], G1)
-P([(60, 14), (198, 14), (204, 36), (54, 36)], G1)
-P([(54, 36), (204, 36), (204, 41), (54, 41)], G3)            # its front edge
-P([(60, 14), (78, 14), (74, 36), (54, 36)], G2)              # shoulders, a tone down
-P([(180, 14), (198, 14), (204, 36), (184, 36)], G2)
-L([(78, 14), (74, 36)], G3); L([(180, 14), (184, 36)], G3)
-L([(78, 22), (181, 22)], G3); L([(77, 29), (182, 29)], G3)   # the flap's seams
-L([(98, 22), (97, 29)], G3); L([(160, 22), (161, 29)], G3)
-L([(62, 14.4), (196, 14.4)], HI, 0.5)
-
-# lower deck
-P([(50, 41), (208, 41), (218, 74), (40, 74)], G2)
-# eject channel between the rails
-P([(122, 41), (136, 41), (138, 74), (120, 74)], G3)
-P([(121, 47), (137, 47), (138, 64), (120, 64)], G4)
-# the two rails (wider towards us), lit on top, shaded on their inner sides
-for xa, xb, xc, xd in ((86, 122, 120, 72), (136, 172, 186, 138)):
-    P([(xa, 41), (xb, 41), (xc, 74), (xd, 74)], G1)
-    L([(xa, 41), (xd, 74)], G3); L([(xb, 41), (xc, 74)], G3)
-# power and reset sliders across the rails
-for x0, x1 in ((82, 126), (132, 176)):
-    P([(x0, 44), (x1, 44), (x1 + 1, 52), (x0 - 1, 52)], PUR)
-    P([(x0 - 1, 52), (x1 + 1, 52), (x1 + 1, 54), (x0 - 1, 54)], PUR_D)
-    L([(x0 + 1, 44.6), (x1 - 1, 44.6)], PUR_L, 0.6)
-
-# front face, with the rails' fronts and the pad sockets
-P([(40, 74), (218, 74), (214, 92), (44, 92)], G3)
-L([(40, 74), (218, 74)], G1, 0.7)
-L([(42, 83), (216, 83)], G4, 0.5)                             # the case's seam
-for x0, x1 in ((72, 120), (138, 186)):
-    P([(x0, 74), (x1, 74), (x1, 92), (x0, 92)], G2)
-    L([(x0, 74), (x1, 74)], HI, 0.6)
-    L([(x0, 83), (x1, 83)], G3, 0.5)
-    R(x0 + 8, 79.5, x1 - 8, 88.5, G5, 2.5)                    # socket
-    R(x0 + 10, 81, x1 - 10, 87, G6, 1.5)
-    m = (x0 + x1) / 2 - 3 if x0 < 100 else (x0 + x1) / 2 + 3
-    L([(m, 81), (m, 87)], G5, 0.8)
-    for i in range(7):
-        px = x0 + 12 + i * 3.5
-        if abs(px + 1 - m) > 1.6: R(px, 83, px + 1.8, 85.2, G3, 0.6)
-R(50, 80, 55, 83, (219, 0, 0), 1)                            # power light
-for x in range(48, 212, 6): R(x, 92, x + 3, 94, G4, 0.8)       # feet/vents under the front
-
-im.resize((W, H), Image.LANCZOS).quantize(colors=96, dither=Image.Dither.NONE).convert("RGB").save(sys.argv[1])
+# body: top face, right side, front face
+P([(46,6),(212,6),(238,62),(20,62)], G1)
+P([(212,6),(222,6),(244,56),(244,84),(238,62)], G2)          # the right-hand side, a tone down
+P([(20,62),(238,62),(244,84),(244,88),(14,88),(14,84)], G2)  # front face
+P([(14,84),(244,84),(244,88),(14,88)], G3)
+L([(20,62),(238,62)], HI, 0.7); L([(46,6),(212,6)], HI, 0.6)
+L([(16,74),(242,74)], G3, 0.5)                                # the case's seam
+# grey top panel
+P([(58,13),(200,13),(222,56),(36,56)], G3)
+L([(58,13),(200,13)], G4, 0.5); L([(36,56),(222,56)], G2, 0.6)
+# cartridge slot
+P([(76,21),(182,21),(190,33),(68,33)], G4)
+P([(78,23),(180,23),(186,31),(72,31)], G5)
+P([(120,29),(138,29),(129,32.5)], G4)                         # the arrow
+# the four-colour badge
+E(190,22,6.4,G2); E(186.6,22.6,2.3,(0,182,73)); E(190.6,18.6,2.3,(0,73,219)); E(194.2,22.6,2.3,(219,36,0)); E(190.4,26.4,2.3,(255,219,0))
+# power switch, eject, reset
+R(58,38,84,52,G2,2.5); R(60,40,82,50,G4,1.5); R(62,41,76,46,G5,1); L([(63,41.4),(75,41.4)],G3,0.4)
+R(96,40,146,53,G2,2.5); R(98,42,144,51,G4,2); L([(100,42.4),(142,42.4)],G3,0.5)
+R(164,38,190,52,G2,2.5); R(166,40,188,50,G5,1.5); R(168,41,186,49,G6,1)
+# front: pad sockets, power light
+for x0, x1 in ((54,100),(134,180)):
+    R(x0,66,x1,80,G3,2.5); R(x0+2,67.5,x1-2,78.5,G5,2); R(x0+4,69,x1-4,77,G6,1.5)
+    m = x0+19 if x0<100 else x1-19
+    L([(m,69),(m,77)],G5,0.8)
+    for i in range(8):
+        px = x0+6+i*4.1
+        if abs(px+1-m) > 1.6: R(px,72,px+2,75,G3,0.6)
+R(206,70,212,72.5,G5,1)                                       # power light
+for x in range(24, 236, 6): R(x,88,x+3,90,G4,0.8)            # feet
+im.resize((W,H), Image.LANCZOS).save(sys.argv[1])
