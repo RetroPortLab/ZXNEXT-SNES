@@ -1,6 +1,6 @@
-# SNESNext: Super Nintendo for the ZX Spectrum Next KS3
+# NEXTSNES: Super Nintendo for the ZX Spectrum Next KS3
 
-SNESNext turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
+NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
 version 0.11.
 
@@ -13,7 +13,7 @@ receivers such as the 8BitDo M30 2.4G work as plugged in; and the Next's cores s
 | --- | --- |
 | Games | LoROM, HiROM and ExHiROM cartridges (`.sfc`, `.smc`; a 512-byte copier header is skipped) up to 4 MB, with battery saves (`.srm`). A 4 MB game keeps its last 256 KB in the Next's flash: see "4 MB games" |
 | Special chips | DSP-1, DSP-1B, DSP-2, DSP-3, DSP-4 (Super Mario Kart, Pilotwings ...) and OBC1. The DSP games need the chip's own ROM in `/snes`: `dsp1.rom` or `dsp1b.rom` (either works for both), `dsp2.rom`, `dsp3.rom`, `dsp4.rom` (8192 bytes each, the files other emulators use) |
-| Super FX | Star Fox, Stunt Race FX, Vortex, Dirt Trax FX, Yoshi's Island, Doom, Winter Gold, Star Fox 2 ... (from 0.9; it was the separate SNESNext FX core before) |
+| Super FX | Star Fox, Stunt Race FX, Vortex, Dirt Trax FX, Yoshi's Island, Doom, Winter Gold, Star Fox 2 ... (from 0.9; it was a separate Super FX core before) |
 | Not built | SA-1, CX4, S-DD1, SPC7110, ST010/ST011 (no room in the KS3's FPGA); the menu says so when you load one |
 | Video | HDMI at 720 x 480 (default) or 1280 x 720, 60 Hz (50 Hz for PAL games), with sound; VGA at 31 kHz, or 15 kHz RGB for SCART |
 | Controls | Two Next joystick ports (Atari 2-button sticks or Mega Drive 3/6-button pads), Next keyboard, PS/2 keyboard |
@@ -109,12 +109,12 @@ cartridges for the simulation (the screen goes green when all is well).
 The Next has 4 MB of RAM and the SNES needs 256 KB of it for itself, so a
 game can have 3.75 MB. A 4 MB game's last 256 KB goes into the Next's flash
 chip instead (the chip the cores are kept in), in the unused end of
-SNESNext's own core slot, and is read from there as the game runs.
+NEXTSNES's own core slot, and is read from there as the game runs.
 
 - The first time you load a 4 MB game the menu says "Writing the
   game's end to flash" for a few seconds. Loading the same game again writes nothing.
   Another 4 MB game replaces it.
-- Nothing outside SNESNext's slot is ever written. The firmware finds the
+- Nothing outside NEXTSNES's slot is ever written. The firmware finds the
   slot by matching the flash against `/machines/snes/core3.bit`, so that
   file must be the one that was flashed ("4 MB: reinstall the core first"
   if not); it only writes an area that is blank or carries its own mark;
