@@ -4,9 +4,12 @@ import sys
 from PIL import Image, ImageDraw, ImageFilter
 S = 8; W, H = 258, 108
 G1=(219,219,219); G2=(182,182,182); G3=(146,146,146); G4=(109,109,109); G5=(73,73,73); G6=(36,36,36); HI=(255,255,255)
-X0, Y0, K = 15, 140, 0.185
-OX = (W - (848 - 15) * K) / 2 + 3; OY = 5.5
-def T(p): return ((p[0] - X0) * K + OX, (p[1] - Y0) * K + OY)
+X0, Y0, KX, KY = 15, 140, 0.27, 0.185
+OX = (W - (848 - 15) * KX) / 2 + 14; OY = 8
+def T(p):
+    y = p[1] if p[1] < 440 else 440 + (p[1] - 440) * 0.68   # a slimmer body
+    x = p[0] - max(0, 440 - p[1]) * 0.55 * max(0.0, 1 - (p[0] - 15) / 650)           # less of a wedge: the back edge slides left
+    return ((x - X0) * KX + OX, (y - Y0) * KY + OY)
 im = Image.new("RGB", (W*S, H*S), (36,36,109)); d = ImageDraw.Draw(im)
 d.rectangle([0, 87*S, W*S, H*S], fill=(0,0,72))
 def P(pts, c): d.polygon([(T(p)[0]*S, T(p)[1]*S) for p in pts], fill=c)
@@ -16,7 +19,7 @@ RIGHT = [(750,200),(790,212),(825,238),(845,285),(848,340),(842,400),(815,455),(
 SIL = [(372,140)] + RIGHT + [(450,660),(60,565),(18,500),(30,438)]
 # shadow on the floor
 sh = Image.new("L", im.size, 0)
-ImageDraw.Draw(sh).polygon([((T(p)[0] + 2.5)*S, (87 + (T(p)[1] - 60) * 0.2 + 3)*S) for p in [(30,640),(500,700),(800,640),(850,560),(500,700)]], fill=170)
+ImageDraw.Draw(sh).polygon([((T(p)[0] + 2.5)*S, (88 + (T(p)[1] - 60) * 0.1 + 2)*S) for p in [(30,640),(500,700),(800,640),(850,560),(500,700)]], fill=170)
 im.paste(Image.new("RGB", im.size, (0,0,30)), (0,0), sh.filter(ImageFilter.GaussianBlur(2.2*S))); d = ImageDraw.Draw(im)
 P(SIL, G1)
 # right-hand side, a tone down, with its darker lower lip
