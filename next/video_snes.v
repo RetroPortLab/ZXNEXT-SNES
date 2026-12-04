@@ -480,39 +480,44 @@ hdmi_tx #(.VIDEO_RATE(74.25E6), .VIDEO_RATE_HZ(74250000), .AUDIO_RATE(48000), .V
 	.tmds2   (tmds2)
 );
 
-// serialisers: OSERDESE2 10:1 (master + slave) per channel, CLK = 5 x the
-// pixel clock, DDR; CLKDIV = the pixel clock.  (Both are switched together
-// between 480p and 720p, and the reset above realigns them.)
+// serialiser (SNESNext 0.14, as PCENext 0.9): the Next core's own scheme,
+// as AmigaNext and hdmi_out_xilinx_a7.vhd in the Next core: the 5x clock
+// shifts two bits a clock into ODDRs.  (0.12 and 0.13 used OSERDESE2 10:1 at
+// 720p's 371.25 MHz and a KOORUI monitor showed no signal; PCENext 0.9, with
+// the same clocks and 720p timing on this scheme, works on it.)  clk_x5 and
+// clk_vid come from the same PLL, in phase, so the words cross as related
+// clocks.
 `ifndef SIM
-wire [9:0] word [0:3];
-assign word[0] = tmds0;
-assign word[1] = tmds1;
-assign word[2] = tmds2;
-assign word[3] = 10'b0000011111;
+reg [2:0] mod5 = 0;
+reg [9:0] sh_r = 0, sh_g = 0, sh_b = 0, sh_c = 0;
+always @(posedge clk_x5) begin
+	if (mod5[2]) begin
+		mod5 <= 0;
+		sh_r <= tmds2;
+		sh_g <= tmds1;
+		sh_b <= tmds0;
+		sh_c <= 10'b0000011111;
+	end
+	else begin
+		mod5 <= mod5 + 1'd1;
+		sh_r <= {2'b00, sh_r[9:2]};
+		sh_g <= {2'b00, sh_g[9:2]};
+		sh_b <= {2'b00, sh_b[9:2]};
+		sh_c <= {2'b00, sh_c[9:2]};
+	end
+end
+
+wire [1:0] bits [0:3];
+assign bits[0] = sh_b[1:0];
+assign bits[1] = sh_g[1:0];
+assign bits[2] = sh_r[1:0];
+assign bits[3] = sh_c[1:0];
 
 genvar i;
 generate for (i = 0; i < 4; i = i + 1) begin : ser
-	wire q, s1, s2;
-	OSERDESE2 #(.DATA_RATE_OQ("DDR"), .DATA_RATE_TQ("SDR"), .DATA_WIDTH(10), .SERDES_MODE("MASTER"),
-	            .TRISTATE_WIDTH(1), .INIT_OQ(1'b0), .SRVAL_OQ(1'b0)) master
-	(
-		.OQ(q), .OFB(), .TQ(), .TFB(), .SHIFTOUT1(), .SHIFTOUT2(), .TBYTEOUT(),
-		.CLK(clk_x5), .CLKDIV(clk_vid), .OCE(1'b1), .RST(rst_pix[3]),
-		.D1(word[i][0]), .D2(word[i][1]), .D3(word[i][2]), .D4(word[i][3]),
-		.D5(word[i][4]), .D6(word[i][5]), .D7(word[i][6]), .D8(word[i][7]),
-		.SHIFTIN1(s1), .SHIFTIN2(s2),
-		.T1(1'b0), .T2(1'b0), .T3(1'b0), .T4(1'b0), .TCE(1'b0), .TBYTEIN(1'b0)
-	);
-	OSERDESE2 #(.DATA_RATE_OQ("DDR"), .DATA_RATE_TQ("SDR"), .DATA_WIDTH(10), .SERDES_MODE("SLAVE"),
-	            .TRISTATE_WIDTH(1), .INIT_OQ(1'b0), .SRVAL_OQ(1'b0)) slave
-	(
-		.OQ(), .OFB(), .TQ(), .TFB(), .SHIFTOUT1(s1), .SHIFTOUT2(s2), .TBYTEOUT(),
-		.CLK(clk_x5), .CLKDIV(clk_vid), .OCE(1'b1), .RST(rst_pix[3]),
-		.D1(1'b0), .D2(1'b0), .D3(word[i][8]), .D4(word[i][9]),
-		.D5(1'b0), .D6(1'b0), .D7(1'b0), .D8(1'b0),
-		.SHIFTIN1(1'b0), .SHIFTIN2(1'b0),
-		.T1(1'b0), .T2(1'b0), .T3(1'b0), .T4(1'b0), .TCE(1'b0), .TBYTEIN(1'b0)
-	);
+	wire q;
+	ODDR #(.DDR_CLK_EDGE("SAME_EDGE"), .INIT(1'b0), .SRTYPE("ASYNC")) oddr
+		(.Q(q), .C(clk_x5), .CE(1'b1), .D1(bits[i][0]), .D2(bits[i][1]), .R(1'b0), .S(1'b0));
 	OBUFDS #(.IOSTANDARD("TMDS_33")) obuf (.I(q), .O(tmds_p[i]), .OB(tmds_n[i]));
 end endgenerate
 `else

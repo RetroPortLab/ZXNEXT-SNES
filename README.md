@@ -2,7 +2,11 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.13.
+version 0.14.
+
+**New in 0.14:** 720p over HDMI works again (0.12 and 0.13 gave no signal at
+720p): the HDMI serialiser is now the Next core's own (ODDR, as PCENext 0.9
+and AmigaNext) in place of OSERDESE2.
 
 **New in 0.13:** 0.12 gave no picture over HDMI at 720p until a game ran
 (the frame was left at its 480p length); fixed.
