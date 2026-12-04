@@ -15,6 +15,7 @@ entity SNES is
 		ENABLE		: in std_logic;
 		PAL			: in std_logic;
 		BLEND			: in std_logic;
+		NTSC_SHORT	: in std_logic;
 		
 		CA       	: out std_logic_vector(23 downto 0);
 		CPURD_N		: out std_logic;
@@ -327,6 +328,7 @@ begin
 		EXTLATCH		=> JPIO67(7) and JOY2_P6_in,
 		
 		BLEND			=> BLEND,
+		NTSC_SHORT	=> NTSC_SHORT,
 		PAL			=> PAL,
 		HIGH_RES		=> HIGH_RES,
 		DOTCLK		=> DOTCLK,

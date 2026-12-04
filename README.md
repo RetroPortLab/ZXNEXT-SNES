@@ -2,7 +2,14 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.22.
+version 0.23.
+
+**New in 0.23:** NTSC games on screens that showed nothing. A real NTSC SNES
+makes one line of every second frame a hair short (4 of 1364 master clocks),
+and the core passed that on as one odd line in the HDMI signal; some screens
+answered with a black picture (PAL games, which have no such line, were
+fine). Every NTSC frame is now the same length, as PAL's are. To have the
+real console's timing back, put `ntsc_short_line=1` in `/snes/snesnext.cfg`.
 
 **New in 0.22:** MSU-1 video. A video in a pack's `.msu` file (an intro
 film, say) was garbage in 0.18 to 0.21: the game reads it far faster than

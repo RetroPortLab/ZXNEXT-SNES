@@ -21,6 +21,7 @@
 //   [20] swap the joystick ports                  [21] Mega Drive pad scan
 //   [22] colour blend (hires)                     [23] ROM size not a power of two:
 //   [27:24] the part beyond the highest power of two, as a mask (1 KB << n) - 1
+//   [29] NTSC with the real console's short line (off: every frame the same length)
 //   [28] restart the DSP-n ROM loader (then 8192 bytes to register 0x27:
 //        2048 x 3 program, 1024 x 2 data, little-endian, as dsp1b.rom)
 // pad_map (register 0x29) = the pad button each SNES button takes (see pads)
@@ -353,6 +354,7 @@ SNES snes
 	.ENABLE      (1'b1),
 	.PAL         (pal),
 	.BLEND       (blend),
+	.NTSC_SHORT  (cfg_m[29]),
 
 	.CA          (CA),
 	.CPURD_N     (CPURD_N),

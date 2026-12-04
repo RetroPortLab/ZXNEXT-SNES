@@ -33,6 +33,7 @@ entity SPPU is
 		
 		PAL			: in std_logic;
 		BLEND			: in std_logic;
+		NTSC_SHORT	: in std_logic;	-- SNESNext 0.23: '1' = the real console's short line (see DOT_CYCLES)
 
 		HIGH_RES		: out std_logic;
 		DOTCLK		: out std_logic;
@@ -318,7 +319,11 @@ begin
 	if rising_edge(CLK) then
 		if ENABLE = '0' then
 			DOT_CYCLES := "100";
-		elsif V_CNT = 240 and BGINTERLACE = '0' and FIELD = '1' and PAL = '0' then
+		-- (NTSC, not interlaced: line 240 of every second frame is 4 master
+		-- clocks short on a real console.  SNESNext leaves that out unless
+		-- NTSC_SHORT: every frame is then the same length, and the HDMI
+		-- output has no odd line, which some screens answered with no picture)
+		elsif V_CNT = 240 and BGINTERLACE = '0' and FIELD = '1' and PAL = '0' and NTSC_SHORT = '1' then
 			DOT_CYCLES := "100";
 		elsif H_CNT = 323 or H_CNT = 327 then
 			DOT_CYCLES := "110";

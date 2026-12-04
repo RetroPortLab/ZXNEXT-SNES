@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.22"
+#define VERSION "SNESNext 0.23"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -29,6 +29,7 @@
 #define CC_MDPAD    (1u << 21)
 #define CC_BLEND    (1u << 22)
 #define CC_NP2      (1u << 23)
+#define CC_SHORT    (1u << 29)   // NTSC: the real console's short line every second frame (cfg ntsc_short_line=1)
 
 #define ROM_MAX     ROM_SRAM    // SRAM: ROM below, then save RAM, then work RAM (the end of a 4 MB ROM: the flash)
 #define BSRAM_ADDR  0x3C0000u
@@ -54,6 +55,7 @@ static uint8_t vga_mode;         // VGA connector: 0 as the Next is set up, 1 31
 static int8_t  next_rgb = -1;    // /machines/next/config.ini scandoubler=0: RGB (SCART)
 static uint8_t hdmi720;          // HDMI as 1280x720p 60 Hz instead of 720x480p (VGA then off)
 static uint8_t autoload = 1;
+static uint8_t ntsc_short;       // NTSC frames as a real console's (one line 4 clocks short every second frame)
 // the pad button each SNES button takes (both ports), in SNES order A B X Y
 // L R Select Start; pad buttons 0 B (fire 1), 1 C (fire 2), 2 A, 3 X, 4 Y,
 // 5 Z, 6 Start, 7 Mode
@@ -83,10 +85,10 @@ static void cfg_save(void)
 	FIL f; UINT n; char *line = (char *)scratch + 2048;
 	if (f_open(&f, cfg_name(), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
 	snprintf_(line, 1000, "rom=%s\nmdpads=%u\njoyswap=%u\nregion=%s\nblend=%u\nscanlines=%u\nforce256=%u\naspect=%s\n"
-	                      "hdmi_audio=%u\nhdmi_video=%s\nvga=%s\nautoload=%u\nbuttons=",
+	                      "hdmi_audio=%u\nhdmi_video=%s\nvga=%s\nautoload=%u\nntsc_short_line=%u\nbuttons=",
 	          rom_path, mdpad, joyswap, region == 1 ? "ntsc" : region == 2 ? "pal" : "auto", blend, scanlines, force256,
 	          aspect43 ? "4:3" : "sharp", hdmi_audio, hdmi720 ? "720p" : "480p",
-	          vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto", autoload);
+	          vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto", autoload, ntsc_short);
 	char *b = line + strlen(line);
 	for (int i = 0; i < 8; i++) *b++ = '0' + btn_src[i];
 	*b++ = '\n';
@@ -145,6 +147,7 @@ static __attribute__((noinline)) void cfg_load(void)
 			else if (!strcmp(l, "hdmi_video")) hdmi720 = !strcmp(v, "720p");
 			else if (!strcmp(l, "vga")) vga_mode = !strcmp(v, "31k") ? 1 : !strcmp(v, "15k") ? 2 : 0;
 			else if (!strcmp(l, "autoload")) autoload = v[0] != '0';
+			else if (!strcmp(l, "ntsc_short_line")) ntsc_short = v[0] == '1';
 			else if (!strcmp(l, "buttons")) {
 				for (int i = 0; i < 8 && v[i] >= '0' && v[i] <= '7'; i++) btn_src[i] = v[i] - '0';
 			}
@@ -164,7 +167,8 @@ static void set_video(void)
 
 static void core_write(void)
 {
-	uint32_t c = cfg_shadow & ~(CC_MDPAD | CC_SWAP | CC_PADS_OFF | CC_BLEND | CC_PAL);
+	uint32_t c = cfg_shadow & ~(CC_MDPAD | CC_SWAP | CC_PADS_OFF | CC_BLEND | CC_PAL | CC_SHORT);
+	if (ntsc_short) c |= CC_SHORT;
 	if (mdpad)    c |= CC_MDPAD;
 	if (joyswap)  c |= CC_SWAP;
 	if (blend)    c |= CC_BLEND;
