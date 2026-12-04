@@ -55,6 +55,7 @@ read_verilog [list \
 	$root/next/video_snes.v \
 	$root/next/next_io.v \
 	$root/next/flash_qread.v \
+	$root/next/msu1.v \
 	$root/next/host_soc.v \
 	$root/next/picorv32.v \
 	$root/next/osd.v ]

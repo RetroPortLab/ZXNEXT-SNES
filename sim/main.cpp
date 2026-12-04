@@ -415,6 +415,12 @@ int main(int argc, char **argv)
 	{ // the cartridge's RAM (SRAM byte 0x3C0000 on), for the Super FX test cartridge
 	  auto rb = [&](uint32_t o) { uint16_t w = top->rootp->tb__DOT__mem[(0x3C0000 + o) >> 1]; return (o & 1) ? w >> 8 : w & 0xFF; };
 	  printf("[tb] cart RAM 0100: %02X %02X %02X %02X %02X %02X  2000: %02X %02X\n", rb(0x100), rb(0x101), rb(0x102), rb(0x103), rb(0x104), rb(0x105), rb(0x2000), rb(0x2001)); }
+	{ // work RAM (SRAM byte 0x3E0000 on): the MSU-1 test cartridge's results
+	  auto wb = [&](uint32_t o) { uint16_t w = top->rootp->tb__DOT__mem[(0x3E0000 + o) >> 1]; return (o & 1) ? w >> 8 : w & 0xFF; };
+	  printf("[tb] WRAM 10:"); for (int i = 0x10; i < 0x16; i++) printf(" %02X", wb(i));
+	  printf("  20:"); for (int i = 0x20; i < 0x24; i++) printf(" %02X", wb(i));
+	  printf("  30: %02X %02X  FF: %02X\n[tb] WRAM 40:", wb(0x30), wb(0x31), wb(0xFF));
+	  for (int i = 0x40; i < 0x50; i++) printf(" %02X", wb(i)); printf("\n"); }
 	printf("[tb] audio: largest PSG sample %d\n", pcm_max);
 	printf("[tb] hdmi: %llu packets, %llu bad ECC, %llu bad structure; ACR %llu (N %u CTS %u), audio %llu (%zu samples), AVI %llu, SPD %llu, audio infoframe %llu\n",
 	       (unsigned long long)hdmi.packets, (unsigned long long)hdmi.bad_ecc, (unsigned long long)hdmi.bad_structure,

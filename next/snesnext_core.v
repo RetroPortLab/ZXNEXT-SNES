@@ -30,6 +30,8 @@
 // SRAM (4 MB, byte addresses):
 //   0x000000  ROM (up to 3.75 MB)
 //   0x3C0000  the cartridge's RAM (save RAM up to 128 KB; the Super FX works in its 64 KB)
+//   0x3D0000  MSU-1 data ring (32 KB) and 0x3D8000 MSU-1 audio ring (32 KB),
+//             only when the save RAM is 64 KB or less (the firmware decides)
 //   0x3E0000  work RAM (128 KB)
 //
 // GPL-3.0
@@ -119,6 +121,27 @@ wire  [5:0] joy_l, joy_r;
 wire  [5:0] ext_l, ext_r;
 wire [31:0] core_cfg;
 wire [23:0] pad_map;
+// MSU-1 (see its sections below)
+localparam MSU_DBUF = 22'h3D0000, MSU_ABUF = 22'h3D8000;
+wire        msu_sel;
+wire  [7:0] msu_do;
+wire [31:0] msu_dp;
+wire        msu_fetch_t, msu_seek_t, msu_track_t, msu_ctrl_t;
+wire [15:0] msu_track;
+wire  [7:0] msu_vol;
+wire        msu_play, msu_rep, msu_res, msu_abusy;
+reg         msu_ack_t = 0, msu_end_t = 0;
+reg   [7:0] msu_q = 8'hFF;
+wire  [7:0] msu_cmd;
+wire        msu_cmd_t, msu_aw_t;
+wire [17:0] msu_aw;
+reg  [12:0] m_ap = 0, m_aw = 0;
+reg         m_aend = 0, maw_q = 0;
+reg  [23:0] m_acc = 0;
+reg         m_need = 0;
+reg  signed [15:0] m_out_l = 0, m_out_r = 0;
+reg         m_fetch = 0, m_kind = 0, m_half = 0, m_done = 0;
+reg  signed [15:0] m_l = 0, m_r = 0;
 wire [21:0] kpad;
 wire        tst_req_t, tst_we;
 reg         tst_ack_t = 0;
@@ -202,6 +225,13 @@ host_soc #(
 	.video_cfg    (video_cfg),
 	.core_cfg     (core_cfg),
 	.pad_map      (pad_map),
+	.msu_cmd      (msu_cmd),
+	.msu_cmd_t    (msu_cmd_t),
+	.msu_aw       (msu_aw),
+	.msu_aw_t     (msu_aw_t),
+	.msu_r0       ({msu_seek_t, msu_track_t, msu_ctrl_t, 2'd0, msu_res, msu_rep, msu_play, msu_vol, msu_track}),
+	.msu_r1       (msu_dp),
+	.msu_r2       ({18'd0, msu_abusy, m_ap}),
 	.core_status  (vid_dbg1),
 	.core_status2 (vid_dbg2),
 	.cd_dat_wr    (), .cd_dat(), .cd_stat_wr(), .cd_stat(),
@@ -572,8 +602,23 @@ assign BSRAM_ADDR = gsu_sel ? G_BSRAM_ADDR : L_BSRAM_ADDR;
 assign BSRAM_D    = gsu_sel ? G_BSRAM_D    : L_BSRAM_D;
 assign BSRAM_CE_N = gsu_sel ? G_BSRAM_CE_N : L_BSRAM_CE_N;
 assign BSRAM_WE_N = gsu_sel ? G_BSRAM_WE_N : L_BSRAM_WE_N;
-assign DI         = gsu_sel ? G_DO         : L_DO;
+assign DI         = msu_sel ? msu_do : gsu_sel ? G_DO : L_DO;
 assign IRQ_N      = gsu_sel ? G_IRQ_N      : L_IRQ_N;
+// ------------------------------------------------------------------ MSU-1
+// msu1.v has the registers; the data port's byte and the audio samples come
+// from the SRAM (the controller below), streamed there by the firmware.
+msu1 msu
+(
+	.clk(clk_snes), .rst_n(rst_n),
+	.CA(CA), .CPURD_N(CPURD_N), .CPUWR_N(CPUWR_N), .SYSCLKF_CE(SYSCLKF_CE), .DI(DO),
+	.sel(msu_sel), .dout(msu_do),
+	.dp(msu_dp), .fetch_t(msu_fetch_t), .fetch_ack_t(msu_ack_t), .data_q(msu_q),
+	.cmd(msu_cmd), .cmd_t(msu_cmd_t),
+	.seek_t(msu_seek_t), .track_t(msu_track_t), .ctrl_t(msu_ctrl_t),
+	.track(msu_track), .volume(msu_vol), .playing(msu_play), .repeat_(msu_rep), .resume(msu_res),
+	.audio_busy(msu_abusy), .end_t(msu_end_t)
+);
+
 // the SNES's own use of the cartridge's ROM / RAM this cycle
 // The end of a ROM too big for the SRAM (past 3.75 MB) is in the flash:
 // flash_qread.v reads it when the firmware has set it up (AK_CS bit 3).
@@ -697,7 +742,10 @@ reg        rd_rom = 0, rd_wram = 0, rd_bsram = 0;
 reg [21:0] rr_a = 0, rw_a = 0, rb_a = 0;
 
 localparam S_IDLE = 0, S_RD1 = 1, S_RD2 = 2, S_WR1 = 3, S_WR2 = 4, S_WR3 = 5;
-localparam C_ROM = 0, C_WRAM = 1, C_BSRAM = 2, C_HOST = 3, C_GWR = 4;
+localparam C_ROM = 0, C_WRAM = 1, C_BSRAM = 2, C_HOST = 3, C_GWR = 4, C_MSU = 5;
+// MSU-1 reads: the data port's next byte (m_fetch: the toggle it answers),
+// then the audio player's samples, two words each (m_half)
+wire        m_dneed = msu_fetch_t != msu_ack_t;
 reg  [2:0] st = S_IDLE;
 reg  [2:0] who = C_ROM;
 reg        sel_hi = 0;
@@ -730,6 +778,7 @@ wire snes_soon = ((SYSCLKR_CE | (r_tog ^ r_s[0]) | (r_s[1] ^ r_s[0])) & (rom_req
                  (((f_tog ^ f_s[0]) | (f_s[1] ^ f_s[0])) & (ww_req | bw_req));
 
 always @(posedge clk_sys) begin
+	m_done <= 0;
 	tst_s <= {tst_s[0], tst_req_t};
 	if (tst_s[1] ^ tst_s[0]) tst_busy <= 1;
 	if (brm_dirty_clr) bsram_dirty <= 0;
@@ -817,6 +866,19 @@ always @(posedge clk_sys) begin
 					sram_oe_n <= 0;
 					st <= S_RD1;
 				end
+				// the MSU-1: the data port's byte, then audio samples
+				else if (m_dneed) begin
+					who <= C_MSU; m_kind <= 0; m_fetch <= msu_fetch_t;
+					sram_a <= (MSU_DBUF >> 1) + msu_dp[14:1]; sel_hi <= msu_dp[0];
+					sram_oe_n <= 0;
+					st <= S_RD1;
+				end
+				else if (m_need && !m_done) begin
+					who <= C_MSU; m_kind <= 1;
+					sram_a <= (MSU_ABUF >> 1) + {m_ap, m_half};
+					sram_oe_n <= 0;
+					st <= S_RD1;
+				end
 			end
 		end
 		S_RD1: st <= S_RD2;
@@ -826,6 +888,9 @@ always @(posedge clk_sys) begin
 				C_ROM:   begin ROM_QB  <= sel_hi ? sram_din[15:8] : sram_din[7:0]; rq_a <= acc_a; rq_valid <= 1; end
 				C_WRAM:  WRAM_Q  <= sel_hi ? sram_din[15:8] : sram_din[7:0];
 				C_BSRAM: begin BSRAM_Q <= sel_hi ? sram_din[15:8] : sram_din[7:0]; bq_a <= acc_a; bq_valid <= 1; end
+				C_MSU:   if (!m_kind) begin msu_q <= sel_hi ? sram_din[15:8] : sram_din[7:0]; msu_ack_t <= m_fetch; end
+				         else if (!m_half) begin m_l <= sram_din; m_half <= 1; end
+				         else begin m_r <= sram_din; m_half <= 0; m_done <= 1; end
 				default: begin tst_rdata <= sram_din; tst_busy <= 0; tst_ack_t <= tst_req_t; end
 			endcase
 			st <= S_IDLE;
@@ -840,7 +905,7 @@ always @(posedge clk_sys) begin
 		end
 		default: st <= S_IDLE;
 	endcase
-	if (!rst_n) begin rq_valid <= 0; bq_valid <= 0; end
+	if (!rst_n) begin rq_valid <= 0; bq_valid <= 0; m_half <= 0; end
 end
 
 // ------------------------------------------------------------------ pads
@@ -890,9 +955,43 @@ end
 assign JOY1_DI = {1'b1, sh1[15]};
 assign JOY2_DI = {1'b1, sh2[15]};
 
-// ------------------------------------------------------------------ audio
-reg [15:0] al = 0, ar = 0;
-always @(posedge clk_sys) begin al <= AUDIO_L; ar <= AUDIO_R; end
+// ------------------------------------------------------------------ MSU-1 audio
+// The firmware writes the track's samples (44.1 kHz, 16-bit stereo, as in
+// the .pcm file) into the audio ring at MSU_ABUF, 8192 samples of 4 bytes,
+// and says how far with msu_aw ([12:0] samples written, mod 8192; [16] the
+// track ends there; [17] start again at 0).  m_ap is the sample played next.
+always @(posedge clk_sys) begin
+	maw_q <= msu_aw_t;
+	// 44.1 kHz: add 17199, wrap at 16740000 (exact at 27 x 62/39 MHz)
+	if (m_acc >= 24'd16740000 - 24'd17199) m_acc <= m_acc + 24'd17199 - 24'd16740000;
+	else m_acc <= m_acc + 24'd17199;
+	if (m_done) begin m_need <= 0; m_ap <= m_ap + 1'd1; m_out_l <= m_l; m_out_r <= m_r; end
+	else if (m_acc >= 24'd16740000 - 24'd17199 && !m_need) begin
+		if (msu_play && !msu_abusy) begin
+			if (m_ap != m_aw) m_need <= 1;
+			else if (m_aend) msu_end_t <= ~msu_end_t;   // the track is over: msu1.v stops
+		end
+		else begin m_out_l <= 0; m_out_r <= 0; end
+	end
+	if (maw_q != msu_aw_t) begin
+		m_aw <= msu_aw[12:0]; m_aend <= msu_aw[16];
+		if (msu_aw[17]) m_ap <= 0;   // (sent with the audio stopped: no fetch is under way)
+	end
+	if (!rst_n) begin m_need <= 0; m_out_l <= 0; m_out_r <= 0; end
+end
+
+// mixed into the console's sound, at the MSU-1's volume, clipped
+reg  signed [23:0] mv_l = 0, mv_r = 0;
+reg  [15:0] al = 0, ar = 0;
+function [15:0] sat(input signed [16:0] v);
+	sat = (v[16] != v[15]) ? {v[16], {15{~v[16]}}} : v[15:0];
+endfunction
+always @(posedge clk_sys) begin
+	mv_l <= m_out_l * $signed({1'b0, msu_vol});
+	mv_r <= m_out_r * $signed({1'b0, msu_vol});
+	al <= sat($signed({AUDIO_L[15], AUDIO_L}) + $signed({mv_l[23], mv_l[23:8]}));
+	ar <= sat($signed({AUDIO_R[15], AUDIO_R}) + $signed({mv_r[23], mv_r[23:8]}));
+end
 assign pcm_l = al;
 assign pcm_r = ar;
 

@@ -115,8 +115,38 @@ integer lk = 0;
 always @(posedge clk_vid) if (video.sync_s[2] ^ video.sync_s[1]) begin
 	lk <= lk + 1;
 	if (lk < 40) $display("[tx] line_len %0d act_w %0d act_h %0d frame_h %0d cy %0d npk %0d", video.tx.line_len, video.tx.act_w, video.tx.act_h, video.tx.frame_h, video.tx.cy, video.tx.num_packets);
-	if (lk < 40) $display("[lock] v %0d h %0d (lockv %0d) out lines %0d; snes frame %0d clocks %0d lines field %0d; h_base %0d cnt %0d neg %0d v_tot %0d",
-		video.v, video.h, video.lockv, video.m_out, video.f_prev, video.n_prev, video.fld_prev, video.h_base, video.h_cnt, video.h_neg, video.v_tot);
+	if (lk < 40) $display("[lock] v %0d h %0d out lines %0d; snes frame %0d clocks %0d lines field %0d; v_tot %0d adj %0d",
+		video.v, video.h, video.m_out, video.f_prev, video.n_prev, video.fld_prev, video.v_tot, video.adj);
+end
+
+// MSU-1: play / end / track events
+// every ROM byte the console gets, against the SRAM's copy
+reg rqv_q = 0; integer rom_bad = 0;
+always @(posedge clk_sys) begin
+	rqv_q <= core.rq_valid;
+	if (core.rq_valid && !rqv_q) begin : chk
+		reg [15:0] w; reg [7:0] b;
+		w = mem[core.rq_a[21:1]]; b = core.rq_a[0] ? w[15:8] : w[7:0];
+		if (b !== core.ROM_QB && rom_bad < 10) begin rom_bad <= rom_bad + 1; $display("[rom] BAD read at %06X: got %02X want %02X", core.rq_a, core.ROM_QB, b); end
+	end
+end
+// the CPU's own cycles: report when it stops touching the bus for long
+integer idle = 0;
+always @(posedge clk_snes) begin
+	if (core.SYSCLKF_CE && (!core.CPURD_N || !core.CPUWR_N)) idle <= 0; else idle <= idle + 1;
+	if (idle == 100000) $display("[cpu] no bus cycle for 100000 clocks: CA %06X", core.CA);
+end
+reg [7:0] st_last = 8'hEE; integer st_reads = 0;
+always @(posedge clk_snes) if (core.msu.sel && core.SYSCLKF_CE && !core.CPURD_N && core.CA[2:0] == 3'd0) begin
+	st_reads <= st_reads + 1;
+	if (core.msu.dout != st_last) begin st_last <= core.msu.dout; $display("[msu] $2000 reads %02X (read %0d)", core.msu.dout, st_reads); end
+end
+reg msu_play_q = 0, msu_end_q = 0, m_aend_q = 0;
+always @(posedge clk_sys) begin
+	msu_play_q <= core.msu_play; msu_end_q <= core.msu_end_t; m_aend_q <= core.m_aend;
+	if (core.msu_play != msu_play_q) $display("[msu] playing %0d (ap %0d aw %0d aend %0d)", core.msu_play, core.m_ap, core.m_aw, core.m_aend);
+	if (core.msu_end_t != msu_end_q) $display("[msu] end toggle (ap %0d aw %0d)", core.m_ap, core.m_aw);
+	if (core.m_aend != m_aend_q) $display("[msu] aend %0d (ap %0d aw %0d)", core.m_aend, core.m_ap, core.m_aw);
 end
 
 video_snes video

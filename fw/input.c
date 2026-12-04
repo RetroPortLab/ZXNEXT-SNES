@@ -153,135 +153,13 @@ static void ps2_kbd_byte(uint8_t b)
 
 // ------------------------------------------------------------ PS/2 devices
 // The Next's PS/2 socket has two channels: the main pins (channel 0) and
-// pins 2/6 (channel 1, the mouse half of a splitter cable). A mouse can be
-// on either, so each channel is identified at start-up (reset: a mouse
-// answers AA 00, a keyboard AA) and again whenever a device is plugged in.
-enum { DEV_NONE, DEV_KBD, DEV_MOUSE };
-static uint8_t ps2_role[2] = { DEV_KBD, DEV_NONE };
-
-static uint32_t ps2_fifo(int ch) { return ch ? PS2_MOUSE : PS2_KBD; }
-static void ps2_flush(int ch) { while (ps2_fifo(ch) & 0x100) ; }
-
-static int ps2_recv(int ch, uint32_t ms)
-{
-	uint32_t t = millis(), v;
-	do { if ((v = ps2_fifo(ch)) & 0x100) return v & 0xFF; } while (millis() - t < ms);
-	return -1;
-}
-
-// host -> device byte, bit-banged on the open-drain lines of one channel
-// (PS2_LINES: [1:0] clock low, [3:2] data low, one bit per channel)
-static int ps2_send(int ch, uint8_t v)
-{
-	const uint32_t CLK = 1u << ch, DAT = 4u << ch;
-	uint32_t t;
-	PS2_LINES = CLK;                      // clock low: inhibit the device
-	delay_ms(1);
-	PS2_LINES = CLK | DAT;                // start bit
-	PS2_LINES = DAT;                      // release clock: the device clocks the bits in
-	int par = 1;
-	for (int i = 0; i < 10; i++) {
-		int bit = (i < 8) ? (v >> i) & 1 : (i == 8) ? par : 1;
-		if (i < 8) par ^= bit;
-		t = millis();
-		while (PS2_LINES & CLK) if (millis() - t > 30) goto fail;     // clock low
-		PS2_LINES = bit ? 0 : DAT;
-		t = millis();
-		while (!(PS2_LINES & CLK)) if (millis() - t > 30) goto fail;  // clock high
-	}
-	PS2_LINES = 0;
-	t = millis();
-	while (PS2_LINES & DAT) if (millis() - t > 30) goto fail;         // ack: device pulls data low
-	t = millis();
-	while ((PS2_LINES & (CLK | DAT)) != (CLK | DAT)) if (millis() - t > 30) break;   // and lets go
-	return 1;
-fail:
-	PS2_LINES = 0;
-	return 0;
-}
-
-// command byte, wait for its FA acknowledge
-static int ps2_cmd(int ch, uint8_t v)
-{
-	for (int tries = 0; tries < 2; tries++) {
-		ps2_flush(ch);
-		if (!ps2_send(ch, v)) return 0;
-		int r;
-		uint32_t t = millis();
-		while ((r = ps2_recv(ch, 30)) >= 0 && millis() - t < 60) {
-			if (r == 0xFA) return 1;
-			if (r == 0xFE) break;             // resend
-		}
-	}
-	return 0;
-}
-
-static int mpkt_n;
-static uint8_t mpkt[3];
-static uint32_t mpkt_t;
-
-static void mouse_enable(int ch)
-{
-	ps2_role[ch] = DEV_MOUSE;
-	mpkt_n = 0;
-	ps2_cmd(ch, 0xF6);                    // defaults: 100 samples/s, 3-byte packets
-	ps2_cmd(ch, 0xF4);                    // start streaming
-	printf_("ps2: mouse on channel %d\n", ch);
-}
-
-static void ps2_probe(int ch)
-{
-	if (!ps2_cmd(ch, 0xFF)) {             // reset; nothing clocked it in = nothing plugged in
-		printf_("ps2: channel %d empty\n", ch);
-		if (ch == 1) ps2_role[ch] = DEV_NONE;
-		return;
-	}
-	int r = -1;
-	uint32_t t = millis();
-	while (millis() - t < 1500 && (r = ps2_recv(ch, 50)) != 0xAA) ;   // self test (up to ~1 s)
-	if (r != 0xAA) return;
-	if (ps2_recv(ch, 60) == 0x00) mouse_enable(ch);
-	else { ps2_role[ch] = DEV_KBD; printf_("ps2: keyboard on channel %d\n", ch); }
-}
-
-static void ps2_mouse_byte(uint8_t b)
-{
-	uint32_t now = millis();
-	if (mpkt_n && now - mpkt_t > 30) mpkt_n = 0;   // a packet arrives in ~3 ms: resync on gaps
-	mpkt_t = now;
-	if (mpkt_n == 0 && !(b & 0x08)) return;       // first byte always has bit 3 set
-	mpkt[mpkt_n++] = b;
-	if (mpkt_n < 3) return;
-	mpkt_n = 0;
-	if (mpkt[0] & 0xC0) return;                   // overflow: drop
-	int dx = mpkt[1] - ((mpkt[0] & 0x10) ? 256 : 0);
-	int dy = mpkt[2] - ((mpkt[0] & 0x20) ? 256 : 0);
-	dy = -dy;                                     // PS/2 y is up, Amiga y is down
-	if (dx > 127) dx = 127; if (dx < -127) dx = -127;
-	if (dy > 127) dy = 127; if (dy < -127) dy = -127;
-	if (osd_visible()) return;
-	// always X then Y: Minimig treats a second Y in a row as the scroll wheel
-	AMIGA_KBD = (0u << 8) | (uint8_t)dx;
-	AMIGA_KBD = (1u << 8) | (uint8_t)dy;
-	AMIGA_MBTN = mpkt[0] & 7;                     // left, right, middle
-}
-
-// per-channel byte: also spots a device being plugged in (BAT: AA, then 00 for a mouse)
-static uint8_t ps2_last[2];
-static uint32_t ps2_last_t[2];
-
-static void ps2_byte(int ch, uint8_t b)
-{
-	uint32_t now = millis();
-	int plugged_mouse = ps2_last[ch] == 0xAA && b == 0x00 && now - ps2_last_t[ch] < 60;
-	ps2_last[ch] = b; ps2_last_t[ch] = now;
-	if (plugged_mouse) { mouse_enable(ch); return; }
-	if (ps2_role[ch] == DEV_MOUSE) ps2_mouse_byte(b);
-	else {
-		if (ps2_role[ch] == DEV_NONE) ps2_role[ch] = DEV_KBD;
-		ps2_kbd_byte(b);
-	}
-}
+// pins 2/6 (channel 1, the other half of a splitter cable).  Either may have
+// a keyboard; the bytes of both go to the keyboard decoder.  (SNESNext 0.18:
+// the PS/2 mouse support carried over from AmigaNext, which drove the
+// Amiga's mouse and nothing here, and the device probing it needed, are
+// gone, to make room for MSU-1.  A keyboard needs no commands from us.)
+// (two keyboards at once would only mix their key sequences if typed on together)
+#define ps2_byte(ch, b) ps2_kbd_byte(b)
 
 // ------------------------------------------------------------ Next membrane
 // bit = row*7 + col.  Rows/columns as on the Next:
@@ -307,23 +185,26 @@ static const uint8_t memb_map[56] = {
 // EXTEND + 1..0 = F1..F10, EXTEND + Enter = menu
 static const uint8_t memb_ext_digit[10] = { 0x50,0x51,0x52,0x53,0x54,0x55,0x56,0x57,0x58,0x59 };
 
-static uint64_t memb_prev;
+static uint32_t memb_prev[2];
 static uint8_t memb_sent[56];          // the code sent for each key while held
+
+// (two 32-bit halves, keys 0-31 and 32-55: no 64-bit shifts, so this file
+// builds at -Oz without libgcc helpers)
+static int bit_(const uint32_t *m, int i) { return (m[i >> 5] >> (i & 31)) & 1; }
+static int ones_(uint32_t t) { int n = 0; for (; t; t &= t - 1) n++; return n; }
 
 static void membrane_poll(void)
 {
-	uint64_t m = KEYB_LO | ((uint64_t)KEYB_HI << 32);
+	uint32_t m[2] = { KEYB_LO, KEYB_HI };
 	// a floating or misread matrix shows lots of keys at once; never pass
 	// that on (it could hold Ctrl + both Amiga keys = keyboard reset)
-	int n = 0;
-	for (uint64_t t = m; t; t &= t - 1) n++;
-	if (n > 8) m = 0;
-	uint64_t ch = m ^ memb_prev;
-	if (!ch) return;
-	int extend = (m >> K(0,5)) & 1;
+	if (ones_(m[0]) + ones_(m[1]) > 8) m[0] = m[1] = 0;
+	uint32_t ch[2] = { m[0] ^ memb_prev[0], m[1] ^ memb_prev[1] };
+	if (!(ch[0] | ch[1])) return;
+	int extend = bit_(m, K(0,5));
 	for (int i = 0; i < 56; i++) {
-		if (!((ch >> i) & 1) || i == K(0,5)) continue;
-		int down = (m >> i) & 1;
+		if (!bit_(ch, i) || i == K(0,5)) continue;
+		int down = bit_(m, i);
 		if (down) {
 			uint8_t a = memb_map[i];
 			if (extend) {
@@ -341,7 +222,7 @@ static void membrane_poll(void)
 			memb_sent[i] = 0xFF;
 		}
 	}
-	memb_prev = m;
+	memb_prev[0] = m[0]; memb_prev[1] = m[1];
 }
 
 // ------------------------------------------------------------ buttons
@@ -363,9 +244,7 @@ static void buttons_poll(void)
 void input_init(void)
 {
 	memset(memb_sent, 0xFF, sizeof(memb_sent));
-	memb_prev = 0;
-	ps2_probe(0);
-	ps2_probe(1);
+	memb_prev[0] = memb_prev[1] = 0;
 }
 
 void input_poll(void)

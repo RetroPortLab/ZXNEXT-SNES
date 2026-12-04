@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.17"
+#define VERSION "SNESNext 0.18"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -251,6 +251,129 @@ static void sav_poll(void)
 	else if (pending && now - last_write > 1500) { pending = 0; sav_save(); }
 }
 
+
+// ------------------------------------------------------------ MSU-1
+// <game>.msu (the data) and <game>-<n>.pcm (audio tracks) next to the ROM
+// are streamed into two 32 KB rings in the SRAM, past a save RAM of 64 KB or
+// less (snesnext_core.v, msu1.v): the data port reads from one, the audio
+// player from the other.  Chunks go through the shared scratch buffer, so
+// nothing streams while the file list has it (the menu's game list).
+#define MSU_EV    REG(0x2A)   // R: [31] seek [30] track [29] play/stop (toggles) [25] repeat [24] playing [15:0] track
+#define MSU_CMD   REG(0x2A)   // W: [0] MSU-1 on [1] data ready [2] audio ready [3] track missing
+#define MSU_DP    REG(0x2B)   // R: the data port's offset in the .msu
+#define MSU_AW    REG(0x2B)   // W: [12:0] samples written [16] the track ends there [17] start again at 0
+#define MSU_AP    REG(0x2C)   // R: [12:0] the sample played next
+#define MSU_DBUF  0x3D0000u
+#define MSU_ABUF  0x3D8000u
+#define MSU_RING  0x8000u
+#define MSU_CHUNK 512u
+
+static FIL msu_fd, msu_fa;
+static uint8_t msu_on, msu_aopen, msu_aend;
+static uint32_t msu_ev, msu_dto, msu_aw, msu_loop;
+
+// the ROM's path with its extension replaced (in the scratch buffer's end)
+static const char *msu_path(const char *suffix)
+{
+	char *p = (char *)scratch + 2560;
+	strlcpy_(p, rom_path, 448);
+	char *d = strrchr(p, '.');
+	if (!d || d < strrchr(p, '/')) d = p + strlen(p);
+	strlcpy_(d, suffix, 32);
+	return p;
+}
+
+static void msu_ring(uint32_t a, UINT n) { for (UINT i = 0; i < n; i += 2) tst_wr(a + i, scratch[i] | (scratch[i + 1] << 8)); }
+
+static void msu_stop(void)
+{
+	if (msu_on) f_close(&msu_fd);
+	if (msu_aopen) f_close(&msu_fa);
+	msu_on = msu_aopen = 0;
+	MSU_CMD = 0;
+}
+
+static void msu_start(void)
+{
+	msu_stop();
+	if (sav_size > 0x10000 || f_open(&msu_fd, msu_path(".msu"), FA_READ) != FR_OK) return;
+	msu_on = 1; msu_ev = MSU_EV; msu_dto = 0;
+	MSU_CMD = 1;
+}
+
+// the data ring: up to max chunks ahead of the port (whole words: msu_dto
+// even, so after a seek to an odd offset it starts a byte before the port)
+static void msu_data(int max)
+{
+	uint32_t dp = MSU_DP;
+	while (max-- && (int32_t)(msu_dto - dp) < (int32_t)(MSU_RING - MSU_CHUNK)) {
+		uint32_t a = msu_dto & (MSU_RING - 1);
+		UINT n, want = MSU_CHUNK - (a & (MSU_CHUNK - 1));
+		if (f_read(&msu_fd, scratch, want, &n) != FR_OK || !n) return;
+		msu_ring(MSU_DBUF + a, (n + 1) & ~1u);
+		msu_dto += n;
+	}
+}
+
+// the audio ring: up to max chunks, looping at the end if the game said repeat
+static void msu_audio(int max)
+{
+	while (max-- && msu_aopen && !msu_aend) {
+		uint32_t used = (msu_aw - MSU_AP) & 0x1FFF;
+		if (used >= 0x1FFF - MSU_CHUNK / 4) return;
+		uint32_t a = (msu_aw & 0x1FFF) * 4;
+		UINT n, want = MSU_CHUNK - (a & (MSU_CHUNK - 1));
+		if (f_read(&msu_fa, scratch, want, &n) != FR_OK) n = 0;
+		n &= ~3u;
+		if (n) { msu_ring(MSU_ABUF + a, n); msu_aw += n / 4; }
+		if (n < want) {
+			if (MSU_EV & (1u << 25)) f_lseek(&msu_fa, 8 + msu_loop * 4);
+			else msu_aend = 1;
+		}
+		MSU_AW = (msu_aw & 0x1FFF) | (msu_aend ? 1u << 16 : 0);
+	}
+}
+
+// back to a track's start (ring and player from 0), filled ahead
+static void msu_rewind(void)
+{
+	f_lseek(&msu_fa, 8);
+	msu_aend = 0; msu_aw = 0;
+	MSU_AW = 1u << 17;
+	msu_audio(16);
+}
+
+static void msu_poll(void)
+{
+	if (!msu_on) return;
+	uint32_t ev = MSU_EV, ch = ev ^ msu_ev;
+	msu_ev = ev;
+	if (ch & (1u << 31)) {                 // seek: fill from there, then ready
+		msu_dto = MSU_DP & ~1u;
+		f_lseek(&msu_fd, msu_dto);
+		msu_data(32);
+		MSU_CMD = 1 | 2;
+	}
+	if (ch & (1u << 30)) {                 // track: open <game>-<n>.pcm ("MSU1", loop point, samples)
+		char sfx[12]; uint32_t hdr[2]; UINT n;
+		if (msu_aopen) f_close(&msu_fa);
+		msu_aopen = 0;
+		snprintf_(sfx, sizeof(sfx), "-%u.pcm", (unsigned)(ev & 0xFFFF));
+		if (f_open(&msu_fa, msu_path(sfx), FA_READ) == FR_OK) {
+			if (f_read(&msu_fa, hdr, 8, &n) == FR_OK && n == 8 && hdr[0] == 0x3155534Du) {
+				msu_aopen = 1; msu_loop = hdr[1];
+				msu_rewind();
+			}
+			else f_close(&msu_fa);
+		}
+		MSU_CMD = msu_aopen ? 1 | 4 : 1 | 4 | 8;
+	}
+	if ((ch & (1u << 29)) && (ev & (1u << 24)) && msu_aopen && msu_aend && ((msu_aw - MSU_AP) & 0x1FFF) == 0)
+		msu_rewind();                      // played to the end, and played again: from the start
+	msu_data(2);
+	msu_audio(4);
+}
+
 // ------------------------------------------------------------ cartridge header
 // MiSTer's Main (support/snes/snes.cpp): score the three possible header
 // places by the first opcode at the reset vector and the header's own
@@ -419,6 +542,7 @@ static int load_rom(const char *path)
 	FIL f; UINT n;
 	status_msg[0] = 0;
 	if (rom_loaded) sav_save();
+	msu_stop();
 	if (f_open(&f, path, FA_READ) != FR_OK) { strlcpy_(status_msg, "Can't open the file", sizeof(status_msg)); return 0; }
 	uint32_t size = f_size(&f), skip = (size & 512) ? 512 : 0;
 	size -= skip;
@@ -488,6 +612,7 @@ static int load_rom(const char *path)
 	cfg_shadow &= ~CC_COLD;
 	core_write();
 	delay_ms(2);
+	msu_start();
 	cfg_shadow |= CC_RUN;
 	core_write();
 	rom_loaded = 1;
@@ -876,6 +1001,7 @@ int main(void)
 	for (;;) {
 		input_poll();
 		if (rom_loaded) sav_poll();
+		if (!(osd_visible() && menu_mode == M_FILES)) msu_poll();
 		POST = 0x80 | ((millis() >> 9) & 0x3F);
 		pad_menu_poll();
 		if (input_take_menu_toggle()) { if (osd_visible()) menu_close(); else menu_open(); }

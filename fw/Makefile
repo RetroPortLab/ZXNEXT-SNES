@@ -19,8 +19,9 @@ $(B)/%.o: %.c $(wildcard *.h fatfs/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# (lib.c and input.c at -Os: -Oz calls libgcc helpers for their 64-bit shifts)
-$(B)/lib.o $(B)/input.o: $(B)/%.o: %.c $(wildcard *.h)
+# (lib.c at -Os: -Oz calls libgcc helpers for its 64-bit shifts; input.c
+# has none since 0.18 and builds at -Oz with the rest)
+$(B)/lib.o: $(B)/%.o: %.c $(wildcard *.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Os -c $< -o $@
 

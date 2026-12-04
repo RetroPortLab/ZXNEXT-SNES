@@ -2,7 +2,19 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.17.
+version 0.18.
+
+**New in 0.18:** MSU-1. Put a game's MSU-1 pack next to its ROM, named as the
+ROM: `Game.sfc`, `Game.msu` (the data file, needed even if it is empty) and
+`Game-1.pcm`, `Game-2.pcm`... (the audio tracks, 44.1 kHz 16-bit stereo with
+the usual `MSU1` header and loop point). The core then answers as an MSU-1
+($2000-$2007): the data port, CD-quality tracks with volume, repeat (from the
+loop point) and play/stop, mixed into the console's sound over HDMI and the
+Next's audio out. Limits: the game's save RAM must be 64 KB or less (the
+pack is streamed into the SRAM past it; every MSU-1 pack we know of is), and
+packs that stream video through the data port may be faster than the SD
+card. To make room the PS/2 mouse support carried over from AmigaNext (it
+drove nothing on the SNES) is gone; PS/2 keyboards are unchanged.
 
 **New in 0.17:** button remapping. The menu's new **Controls** page (it also
 holds "Mega Drive pads" and "Player 1") sets which pad button each SNES button

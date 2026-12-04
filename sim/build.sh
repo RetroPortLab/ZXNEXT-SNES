@@ -17,6 +17,8 @@ if [ -n "$FLASH" ]; then FWB=build_simfl; FLDEF=-DSIMFLASH; fi
 make -s -C $ROOT/fw B=$FWB EXTRA="-DSIM $FLDEF"
 [ -n "$ROM" ] || { echo "ROM=game.sfc needed"; exit 1; }
 GAME=/snes/$(basename "$ROM"); EXTRA_FILES="$GAME=$ROM"
+# MSU-1 files next to the ROM go on the card too (<game>.msu, <game>-<n>.pcm)
+for f in "${ROM%.*}".msu "${ROM%.*}"-*.pcm; do [ -f "$f" ] && EXTRA_FILES="$EXTRA_FILES /snes/$(basename "$f")=$f"; done
 if [ -n "$FLASH" ]; then
   python3 -c "
 import random,sys
@@ -35,7 +37,7 @@ if [ ! -x $BD/mkimg ]; then
 fi
 ./$BD/mkimg $BD/sd.img 64 /snes/snesnext.cfg=$BD/snesnext.cfg $EXTRA_FILES >/dev/null
 if [ ! -f $BD/snes.v ] || [ -n "$(find $ROOT/rtl $ROOT/tools/snes_verilog.sh -newer $BD/snes.v)" ]; then $ROOT/tools/snes_verilog.sh $BD/snes.v; fi
-NEXT="$ROOT/next/snesnext_core.v $ROOT/next/video_snes.v $ROOT/next/next_io.v $ROOT/next/flash_qread.v $ROOT/next/host_soc.v \
+NEXT="$ROOT/next/snesnext_core.v $ROOT/next/video_snes.v $ROOT/next/next_io.v $ROOT/next/flash_qread.v $ROOT/next/msu1.v $ROOT/next/host_soc.v \
       $ROOT/next/picorv32.v $ROOT/next/osd.v \
       $ROOT/next/hdmi/packet_assembler.sv $ROOT/next/hdmi/packet_picker.sv $ROOT/next/hdmi/audio_clock_regeneration_packet.sv \
       $ROOT/next/hdmi/audio_sample_packet.sv $ROOT/next/hdmi/audio_info_frame.sv \
@@ -43,9 +45,9 @@ NEXT="$ROOT/next/snesnext_core.v $ROOT/next/video_snes.v $ROOT/next/next_io.v $R
       $ROOT/next/hdmi/tmds_channel.sv $ROOT/next/hdmi/hdmi_tx.sv"
 $VERILATOR --cc --exe --build -j 8 -O3 --top-module tb -Mdir $BD/obj -DSIM $FLDEF -DFW_BANKED \
   -Wno-fatal -Wno-lint -Wno-style -Wno-WIDTH -Wno-MULTIDRIVEN -Wno-UNOPTFLAT -Wno-TIMESCALEMOD \
-  -Wno-INITIALDLY -Wno-CASEINCOMPLETE -Wno-SYMRSVDWORD -Wno-PINMISSING -Wno-IMPLICIT \
+  -Wno-INITIALDLY -Wno-BLKANDNBLK -Wno-CASEINCOMPLETE -Wno-SYMRSVDWORD -Wno-PINMISSING -Wno-IMPLICIT \
   --no-timing --no-assert --x-assign unique --x-initial unique \
-  tb.sv $NEXT $BD/snes.v main.cpp -CFLAGS -O2 -MAKEFLAGS CFG_CXXFLAGS_PCH_I=-include > $BD/verilator.log 2>&1 || { tail -30 $BD/verilator.log; exit 1; }
+  tb.sv $NEXT $BD/snes.v $PWD/main.cpp -CFLAGS -O2 -MAKEFLAGS CFG_CXXFLAGS_PCH_I=-include > $BD/verilator.log 2>&1 || { tail -30 $BD/verilator.log; exit 1; }
 cp $ROOT/fw/$FWB/fw_?.hex $BD/
 [ -n "$NORUN" ] && exit 0
 cd $BD && ./obj/Vtb sd.img ${1:-300}

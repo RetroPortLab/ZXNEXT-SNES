@@ -103,6 +103,17 @@ module host_soc #(
 	// [23:21] Start; each picks a pad button: 0 B (fire 1), 1 C (fire 2),
 	// 2 A, 3 X, 4 Y, 5 Z, 6 Start, 7 Mode
 	output reg [23:0] pad_map = 24'hDEB881,
+	// SNESNext 0.18: MSU-1 (msu1.v and the core's audio player)
+	//   0x2A W  msu_cmd (toggles msu_cmd_t)   R  msu_r0: events and settings
+	//   0x2B W  msu_aw  (toggles msu_aw_t)    R  msu_r1: the data port offset
+	//   0x2C                                  R  msu_r2: the audio player
+	output reg  [7:0] msu_cmd = 0,
+	output reg        msu_cmd_t = 0,
+	output reg [17:0] msu_aw = 0,
+	output reg        msu_aw_t = 0,
+	input      [31:0] msu_r0,
+	input      [31:0] msu_r1,
+	input      [31:0] msu_r2,
 	input      [31:0] core_status,
 	input      [31:0] core_status2,
 	// CD drive link (PCENext; MiSTer's hps_ext CD channel).  Firmware side:
@@ -146,7 +157,8 @@ picorv32 #(
 	.ENABLE_REGS_16_31 (1),
 	.ENABLE_REGS_DUALPORT(1),
 	.BARREL_SHIFTER    (1),
-	.ENABLE_MUL        (1),
+	.ENABLE_MUL        (0),
+	.ENABLE_FAST_MUL   (1),          // SNESNext 0.18: the multiplier in DSP blocks (frees ~250 LUTs for MSU-1)
 	.ENABLE_DIV        (1),
 	.CATCH_MISALIGN    (0),
 	.CATCH_ILLINSN     (0),
@@ -421,6 +433,8 @@ always @(posedge clk) begin
 				6'h1B: video_cfg <= mem_wdata[15:0];
 				6'h1C: core_cfg <= mem_wdata;
 				6'h29: pad_map <= mem_wdata[23:0];
+				6'h2A: begin msu_cmd <= mem_wdata[7:0]; msu_cmd_t <= ~msu_cmd_t; end
+				6'h2B: begin msu_aw <= mem_wdata[17:0]; msu_aw_t <= ~msu_aw_t; end
 				6'h20: begin cd_dat <= mem_wdata[10:0]; cd_dat_wr <= 1; end
 				6'h21: begin cd_stat <= mem_wdata[17:0]; cd_stat_wr <= 1; end
 				6'h26: brm_a <= mem_wdata[10:0];
@@ -460,6 +474,9 @@ always @(posedge clk) begin
 				6'h1A: mem_rdata_io <= {10'd0, joy_raw};
 				6'h1F: mem_rdata_io <= {31'd0, |bcrc};          // 1 = the last burst failed its CRC
 				6'h1C: mem_rdata_io <= core_cfg;
+				6'h2A: mem_rdata_io <= msu_r0;
+				6'h2B: mem_rdata_io <= msu_r1;
+				6'h2C: mem_rdata_io <= msu_r2;
 				6'h1D: mem_rdata_io <= core_status;
 				6'h1E: mem_rdata_io <= core_status2;
 				6'h22: begin mem_rdata_io <= {cd_pend, cd_taken, 22'd0, cd_evt}; cd_pend <= cd_new; cd_taken <= cd_tk; end   // an event arriving now stays
