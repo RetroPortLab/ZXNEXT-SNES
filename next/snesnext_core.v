@@ -23,6 +23,7 @@
 //   [27:24] the part beyond the highest power of two, as a mask (1 KB << n) - 1
 //   [28] restart the DSP-n ROM loader (then 8192 bytes to register 0x27:
 //        2048 x 3 program, 1024 x 2 data, little-endian, as dsp1b.rom)
+// pad_map (register 0x29) = the pad button each SNES button takes (see pads)
 // joy_mask (register 0x19) = keyboard pad, MiSTer order:
 //   [0] R [1] L [2] D [3] U [4] A [5] B [6] X [7] Y [8] L [9] R [10] Select [11] Start
 //
@@ -117,6 +118,7 @@ wire [55:0] keyb_matrix;
 wire  [5:0] joy_l, joy_r;
 wire  [5:0] ext_l, ext_r;
 wire [31:0] core_cfg;
+wire [23:0] pad_map;
 wire [21:0] kpad;
 wire        tst_req_t, tst_we;
 reg         tst_ack_t = 0;
@@ -199,6 +201,7 @@ host_soc #(
 	.joy_mask     (kpad),
 	.video_cfg    (video_cfg),
 	.core_cfg     (core_cfg),
+	.pad_map      (pad_map),
 	.core_status  (vid_dbg1),
 	.core_status2 (vid_dbg2),
 	.cd_dat_wr    (), .cd_dat(), .cd_stat_wr(), .cd_stat(),
@@ -842,20 +845,30 @@ end
 
 // ------------------------------------------------------------------ pads
 // Next sticks: joy = {fire2, fire1, up, down, left, right}; Mega Drive
-// extras ext = {mode, start, A, X, Y, Z}.  As SNES buttons: B = fire 1 (B),
-// A = fire 2 (C), Y = A, X = Y, L = X, R = Z, Start, Select = Mode.
+// extras ext = {mode, start, A, X, Y, Z}.  Each SNES button takes the pad
+// button pad_map picks for it (0.17, the menu's Controls page): 0 B (fire 1),
+// 1 C (fire 2), 2 A, 3 X, 4 Y, 5 Z, 6 Start, 7 Mode.  The default (and
+// until 0.16 the only) map: SNES B = B, A = C, X = A, Y = Y, L = X, R = Z,
+// Start, Select = Mode.
 // MiSTer order: [0] R [1] L [2] D [3] U [4] A [5] B [6] X [7] Y [8] L [9] R [10] Sel [11] Start
 wire        swap = cfg_m[20];
 wire        pads_off = cfg_m[19];
 reg   [5:0] jl_s, jr_s;
 reg   [5:0] el_s, er_s;
 reg  [11:0] kp_s;
-always @(posedge clk_snes) begin jl_s <= joy_l; jr_s <= joy_r; el_s <= ext_l; er_s <= ext_r; kp_s <= kpad[11:0]; end
-function [11:0] snes_pad(input [5:0] j, input [5:0] e);
-	snes_pad = {e[4], e[5], e[0], e[2], e[1], e[3], j[4], j[5], j[3], j[2], j[1], j[0]};
+reg  [23:0] pm_s;
+always @(posedge clk_snes) begin jl_s <= joy_l; jr_s <= joy_r; el_s <= ext_l; er_s <= ext_r; kp_s <= kpad[11:0]; pm_s <= pad_map; end
+function [11:0] snes_pad(input [5:0] j, input [5:0] e, input [23:0] m);
+	reg [7:0] s;
+	begin
+		s = {e[5], e[4], e[0], e[1], e[2], e[3], j[5], j[4]};   // Mode Start Z Y X A C B
+		snes_pad = {s[m[23:21]], s[m[20:18]], s[m[17:15]], s[m[14:12]],   // Start Select R L
+		            s[m[11:9]], s[m[8:6]], s[m[5:3]], s[m[2:0]],         // Y X B A
+		            j[3], j[2], j[1], j[0]};
+	end
 endfunction
-wire [11:0] p1 = pads_off ? 12'd0 : snes_pad(swap ? jl_s : jr_s, swap ? el_s : er_s) | kp_s;   // player 1: the right port
-wire [11:0] p2 = pads_off ? 12'd0 : snes_pad(swap ? jr_s : jl_s, swap ? er_s : el_s);
+wire [11:0] p1 = pads_off ? 12'd0 : snes_pad(swap ? jl_s : jr_s, swap ? el_s : er_s, pm_s) | kp_s;   // player 1: the right port
+wire [11:0] p2 = pads_off ? 12'd0 : snes_pad(swap ? jr_s : jl_s, swap ? er_s : el_s, pm_s);
 
 // the serial order: B Y Select Start Up Down Left Right A X L R, then 1s
 function [15:0] serial(input [11:0] p);

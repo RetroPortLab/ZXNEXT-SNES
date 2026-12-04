@@ -98,6 +98,11 @@ module host_soc #(
 
 	// core control (PCENext): written by the firmware, meaning set by the core
 	output reg [31:0] core_cfg = 0,
+	// SNESNext 0.17: pad button map (register 0x29), 3 bits per SNES button
+	// [2:0] A [5:3] B [8:6] X [11:9] Y [14:12] L [17:15] R [20:18] Select
+	// [23:21] Start; each picks a pad button: 0 B (fire 1), 1 C (fire 2),
+	// 2 A, 3 X, 4 Y, 5 Z, 6 Start, 7 Mode
+	output reg [23:0] pad_map = 24'hDEB881,
 	input      [31:0] core_status,
 	input      [31:0] core_status2,
 	// CD drive link (PCENext; MiSTer's hps_ext CD channel).  Firmware side:
@@ -415,6 +420,7 @@ always @(posedge clk) begin
 				6'h19: joy_mask <= mem_wdata[21:0];
 				6'h1B: video_cfg <= mem_wdata[15:0];
 				6'h1C: core_cfg <= mem_wdata;
+				6'h29: pad_map <= mem_wdata[23:0];
 				6'h20: begin cd_dat <= mem_wdata[10:0]; cd_dat_wr <= 1; end
 				6'h21: begin cd_stat <= mem_wdata[17:0]; cd_stat_wr <= 1; end
 				6'h26: brm_a <= mem_wdata[10:0];

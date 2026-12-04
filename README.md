@@ -2,7 +2,13 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.16.
+version 0.17.
+
+**New in 0.17:** button remapping. The menu's new **Controls** page (it also
+holds "Mega Drive pads" and "Player 1") sets which pad button each SNES button
+takes, for both ports: B / fire 1, C / fire 2, A, X, Y, Z, Start or Mode.
+"Default buttons" puts back the usual layout. It is saved in
+`/snes/snesnext.cfg` (`buttons=`).
 
 **New in 0.16:** no more band of jittering lines near the top at 720p in NTSC
 games (0.15's fix put a clock-short line among the picture lines). Every

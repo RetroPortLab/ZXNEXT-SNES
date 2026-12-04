@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.16"
+#define VERSION "SNESNext 0.17"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -19,6 +19,7 @@
 #define VID_DBG2    REG(0x1E)   // {output line at the frame lock [20:11], output lines per lock [10:0]}
 #define KEY_PAD     REG(0x19)   // keyboard pad 1 (12 bits, MiSTer order)
 #define SAVE_DIRTY  REG(0x28)   // [0] the console wrote save RAM since the last read
+#define PAD_MAP     REG(0x29)   // 3 bits per SNES button (A B X Y L R Select Start): the pad button it takes
 // core_cfg bits (see next/snesnext_core.v)
 #define CC_RUN      (1u << 16)
 #define CC_COLD     (1u << 17)
@@ -53,6 +54,19 @@ static uint8_t vga_mode;         // VGA connector: 0 as the Next is set up, 1 31
 static int8_t  next_rgb = -1;    // /machines/next/config.ini scandoubler=0: RGB (SCART)
 static uint8_t hdmi720;          // HDMI as 1280x720p 60 Hz instead of 720x480p (VGA then off)
 static uint8_t autoload = 1;
+// the pad button each SNES button takes (both ports), in SNES order A B X Y
+// L R Select Start; pad buttons 0 B (fire 1), 1 C (fire 2), 2 A, 3 X, 4 Y,
+// 5 Z, 6 Start, 7 Mode
+static const uint8_t btn_default[8] = { 1, 0, 2, 4, 3, 5, 7, 6 };
+static uint8_t btn_src[8] = { 1, 0, 2, 4, 3, 5, 7, 6 };
+static const char *const snes_btn_names[8] = { "SNES A", "SNES B", "SNES X", "SNES Y", "SNES L", "SNES R", "SNES Select", "SNES Start" };
+static const char *const pad_btn_names[8] = { "B / fire 1", "C / fire 2", "A", "X", "Y", "Z", "Start", "Mode" };
+static void pad_map_write(void)
+{
+	uint32_t m = 0;
+	for (int i = 0; i < 8; i++) m |= (uint32_t)(btn_src[i] & 7) << (3 * i);
+	PAD_MAP = m;
+}
 
 static uint32_t cfg_shadow;      // core_cfg
 static int rom_loaded;
@@ -80,6 +94,9 @@ static void cfg_save(void)
 	snprintf_(line, LINE, "hdmi_video=%s\n", hdmi720 ? "720p" : "480p"); f_write(&f, line, strlen(line), &n);
 	snprintf_(line, LINE, "vga=%s\n", vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto"); f_write(&f, line, strlen(line), &n);
 	snprintf_(line, LINE, "autoload=%u\n", autoload);      f_write(&f, line, strlen(line), &n);
+	char *b = line; memcpy(b, "buttons=", 8); b += 8;
+	for (int i = 0; i < 8; i++) *b++ = '0' + btn_src[i];
+	*b++ = '\n'; *b = 0;                                       f_write(&f, line, strlen(line), &n);
 	f_close(&f);
 }
 
@@ -134,6 +151,9 @@ static __attribute__((noinline)) void cfg_load(void)
 			else if (!strcmp(l, "hdmi_video")) hdmi720 = !strcmp(v, "720p");
 			else if (!strcmp(l, "vga")) vga_mode = !strcmp(v, "31k") ? 1 : !strcmp(v, "15k") ? 2 : 0;
 			else if (!strcmp(l, "autoload")) autoload = v[0] != '0';
+			else if (!strcmp(l, "buttons")) {
+				for (int i = 0; i < 8 && v[i] >= '0' && v[i] <= '7'; i++) btn_src[i] = v[i] - '0';
+			}
 		}
 		if (!e) break;
 		l = e + 1;
@@ -539,8 +559,10 @@ static void scan_dir(void)
 }
 
 // ------------------------------------------------------------ menu
-enum { M_MAIN, M_FILES, M_OPTS };
-enum { MI_LOAD, MI_RESET, MI_MDPAD, MI_SWAP, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
+enum { M_MAIN, M_FILES, M_OPTS, M_CTRL };
+enum { MI_LOAD, MI_RESET, MI_CTRL, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
+// the Controls page: pads, then the eight SNES buttons
+enum { CI_MDPAD, CI_SWAP, CI_BTN0, CI_DEFAULT = CI_BTN0 + 8, CI_BACK, CTRL_ITEMS };
 static int menu_mode, menu_sel, menu_top;
 
 // a selected name too long for its line scrolls: a pause, along to its end,
@@ -590,8 +612,7 @@ static void draw_menu(void)
 			case MI_LOAD:     { const char *g = rom_path[0] ? basename_(rom_path) : "none";
 			                    osd_item(l, IC_KICK, "Game", sel ? scrolled(g, 23) : g, sel, 0); break; }
 			case MI_RESET:    osd_item(l, IC_RESET, "Reset console", 0, sel, 0); break;
-			case MI_MDPAD:    osd_item(l, IC_JOYSTICK, "Mega Drive pads", mdpad ? "on" : "off", sel, 1); break;
-			case MI_SWAP:     osd_item(l, IC_JOYSTICK, "Player 1", joyswap ? "left port" : "right port", sel, 1); break;
+			case MI_CTRL:     osd_item(l, IC_JOYSTICK, "Controls", "pads, buttons", sel, 0); break;
 			case MI_REGION:   osd_item(l, IC_VIDEO, "Video region", region == 1 ? "NTSC 60 Hz" : region == 2 ? "PAL 50 Hz" : rom_pal ? "Auto: PAL" : "Auto: NTSC", sel, 1); break;
 			case MI_F256:     osd_item(l, IC_VIDEO, "Force 256px", force256 ? "on" : "off", sel, 1); break;
 			case MI_ASPECT:   // 480p is always 4:3: show the line greyed out and skip over it
@@ -608,12 +629,25 @@ static void draw_menu(void)
 			case MI_EXIT:     osd_item(l, IC_EXIT, "Exit menu", 0, sel, 0); break;
 			}
 		}
-		osd_rule(1 + MI_RESET); osd_rule(1 + MI_SWAP); osd_rule(1 + MI_VGA); osd_rule(1 + MI_AUTO);
+		osd_rule(1 + MI_RESET); osd_rule(1 + MI_CTRL); osd_rule(1 + MI_VGA); osd_rule(1 + MI_AUTO);
 		if (!sd_mounted) draw_footer("No SD card / FAT32", 1);
 		else if (status_msg[0]) draw_footer(status_msg, 1);
 		else if (!rom_loaded) draw_footer("Choose a game in /snes", 0);
-		else if (menu_sel >= MI_MDPAD && menu_sel <= MI_AUTO) draw_footer("\x1e \x1f change   Esc close", 0);
+		else if (menu_sel >= MI_REGION && menu_sel <= MI_AUTO) draw_footer("\x1e \x1f change   Esc close", 0);
 		else draw_footer("Enter select   Esc close", 0);
+	}
+	else if (menu_mode == M_CTRL) {
+		draw_title("Controls");
+		for (int i = 0; i < CTRL_ITEMS; i++) {
+			int sel = i == menu_sel, l = 1 + i;
+			if (i == CI_MDPAD)        osd_item(l, IC_JOYSTICK, "Mega Drive pads", mdpad ? "on" : "off", sel, 1);
+			else if (i == CI_SWAP)    osd_item(l, IC_JOYSTICK, "Player 1", joyswap ? "left port" : "right port", sel, 1);
+			else if (i < CI_DEFAULT)  osd_item(l, IC_JOYSTICK, snes_btn_names[i - CI_BTN0], pad_btn_names[btn_src[i - CI_BTN0]], sel, 1);
+			else if (i == CI_DEFAULT) osd_item(l, IC_RESET, "Default buttons", 0, sel, 0);
+			else                      osd_item(l, IC_EXIT, "Back", 0, sel, 0);
+		}
+		osd_rule(1 + CI_SWAP); osd_rule(CI_DEFAULT);
+		draw_footer(menu_sel < CI_DEFAULT ? "\x1e \x1f change   Esc back" : "Enter select   Esc back", 0);
 	}
 	else {
 		draw_title("Choose a game");
@@ -684,8 +718,7 @@ static __attribute__((noinline)) void menu_key(int k)
 			switch (menu_sel) {
 			case MI_LOAD:  if (k == MK_ENTER || k == MK_RIGHT) open_files(); break;
 			case MI_RESET: if (k == MK_ENTER) { console_reset(); menu_close(); return; } break;
-			case MI_MDPAD:    mdpad = !mdpad; core_write(); cfg_save(); break;
-			case MI_SWAP:     joyswap = !joyswap; core_write(); cfg_save(); break;
+			case MI_CTRL:     if (k == MK_ENTER || k == MK_RIGHT) { menu_mode = M_CTRL; menu_sel = 0; } break;
 			case MI_REGION:   region = (region + (d < 0 ? 2 : 1)) % 3; cfg_save(); console_restart(); break;
 			case MI_F256:     force256 = !force256; set_video(); cfg_save(); break;
 			case MI_ASPECT:   if (hdmi720) { aspect43 = !aspect43; set_video(); cfg_save(); } break;
@@ -697,6 +730,25 @@ static __attribute__((noinline)) void menu_key(int k)
 			case MI_AUTO:     autoload = !autoload; cfg_save(); break;
 			case MI_EXIT:     if (k == MK_ENTER) { menu_close(); return; } break;
 			}
+			break;
+		}
+	}
+	else if (menu_mode == M_CTRL) {
+		int d = k == MK_LEFT ? -1 : 1;
+		switch (k) {
+		case MK_UP:   menu_sel = (menu_sel + CTRL_ITEMS - 1) % CTRL_ITEMS; break;
+		case MK_DOWN: menu_sel = (menu_sel + 1) % CTRL_ITEMS; break;
+		case MK_ESC: case MK_BACK: menu_mode = M_MAIN; menu_sel = MI_CTRL; break;
+		case MK_LEFT: case MK_RIGHT: case MK_ENTER:
+			if (menu_sel == CI_MDPAD)      { mdpad = !mdpad; core_write(); cfg_save(); }
+			else if (menu_sel == CI_SWAP)  { joyswap = !joyswap; core_write(); cfg_save(); }
+			else if (menu_sel < CI_DEFAULT) {
+				uint8_t *s = &btn_src[menu_sel - CI_BTN0];
+				*s = (*s + (d < 0 ? 7 : 1)) & 7;
+				pad_map_write(); cfg_save();
+			}
+			else if (k == MK_ENTER && menu_sel == CI_DEFAULT) { memcpy(btn_src, btn_default, 8); pad_map_write(); cfg_save(); }
+			else if (k == MK_ENTER) { menu_mode = M_MAIN; menu_sel = MI_CTRL; }
 			break;
 		}
 	}
@@ -815,6 +867,7 @@ int main(void)
 	if (sd_mounted) { next_cfg_load(); cfg_load(); }
 	set_video();
 	core_write();
+	pad_map_write();
 
 	if (sd_mounted && autoload && rom_path[0] && load_rom(rom_path)) ;
 	else menu_open();
