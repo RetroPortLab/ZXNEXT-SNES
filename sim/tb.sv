@@ -119,6 +119,13 @@ always @(posedge clk_vid) if (video.sync_s[2] ^ video.sync_s[1]) begin
 		video.v, video.h, video.m_out, video.f_prev, video.n_prev, video.fld_prev, video.v_tot, video.adj);
 end
 
+// the control CPU's stack: its lowest point, against the end of the firmware's data
+reg [31:0] sp_min = 32'hFFFFFFFF;
+always @(posedge clk_sys) if (core.soc.cpu.cpuregs[2] != 0 && core.soc.cpu.cpuregs[2] < sp_min) begin
+	sp_min <= core.soc.cpu.cpuregs[2];
+	if (sp_min[31:6] != core.soc.cpu.cpuregs[2][31:6]) $display("[stack] lowest %0d bytes used (sp %05X)", 40960 - core.soc.cpu.cpuregs[2], core.soc.cpu.cpuregs[2]);
+end
+
 // MSU-1: play / end / track events
 // every ROM byte the console gets, against the SRAM's copy
 reg rqv_q = 0; integer rom_bad = 0;

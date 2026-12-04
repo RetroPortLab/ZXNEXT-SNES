@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.18"
+#define VERSION "SNESNext 0.19"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -81,7 +81,6 @@ static void cfg_save(void)
 	// RAM writer's first 256 bytes and the flash test's result lines)
 	FIL f; UINT n; char *line = (char *)scratch + 2048;
 	const size_t LINE = PATH_LEN + 16;
-	f_mkdir("/snes");
 	if (f_open(&f, cfg_name(), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
 	snprintf_(line, LINE, "rom=%s\n", rom_path);           f_write(&f, line, strlen(line), &n);
 	snprintf_(line, LINE, "mdpads=%u\n", mdpad);            f_write(&f, line, strlen(line), &n);
@@ -198,22 +197,32 @@ static uint16_t tst_rd(uint32_t a) { TST_ADDR = a; TST_CTRL = 1; tst_wait(); ret
 
 static char status_msg[34];
 
+// a game's path with its extension replaced (".srm", ".msu", "-3.pcm"), made
+// in the end of the scratch buffer when it is wanted: no path buffers of
+// their own (0.19: the firmware's 40 KB had under 1 KB left for the stack,
+// and loading a game from the menu's list ran past it, into FatFs's data)
+static const char *alt_path(const char *base, const char *suffix)
+{
+	char *p = (char *)scratch + 2560;
+	strlcpy_(p, base, 448);
+	char *d = strrchr(p, '.');
+	if (!d || d < strrchr(p, '/')) d = p + strlen(p);
+	strlcpy_(d, suffix, 32);
+	return p;
+}
+
 // ------------------------------------------------------------ save RAM
 // <game>.srm next to the ROM, as MiSTer's; written a while after the game
 // stops changing it
-static char sav_path[PATH_LEN];
+static uint8_t sav_named;         // the game has a .srm (next to rom_path)
 static uint32_t sav_size;
 
 static __attribute__((noinline)) void sav_load(const char *rom)
 {
 	FIL f; UINT n;
-	sav_path[0] = 0;
-	if (rom) {
-		strlcpy_(sav_path, rom, sizeof(sav_path));
-		char *e = strrchr(sav_path, '.'); if (e) strcpy(e, ".srm"); else strlcat_(sav_path, ".srm", sizeof(sav_path));
-	}
+	sav_named = rom != 0;
 	uint32_t a = 0;
-	if (rom && f_open(&f, sav_path, FA_READ) == FR_OK) {
+	if (rom && f_open(&f, alt_path(rom, ".srm"), FA_READ) == FR_OK) {
 		while (a < sav_size) {
 			UINT want = sav_size - a > sizeof(scratch) ? sizeof(scratch) : sav_size - a;
 			if (f_read(&f, scratch, want, &n) != FR_OK || !n) break;
@@ -222,7 +231,6 @@ static __attribute__((noinline)) void sav_load(const char *rom)
 		}
 		f_close(&f);
 	}
-	printf_("save: %s, %u of %u bytes\n", sav_path, (unsigned)a, (unsigned)sav_size);
 	for (; a < sav_size; a += 2) tst_wr(BSRAM_ADDR + a, 0xFFFF);
 	(void)SAVE_DIRTY;
 }
@@ -230,14 +238,13 @@ static __attribute__((noinline)) void sav_load(const char *rom)
 static void sav_save(void)
 {
 	FIL f; UINT n;
-	if (!sav_size || !sav_path[0]) return;
-	if (f_open(&f, sav_path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
+	if (!sav_size || !sav_named) return;
+	if (f_open(&f, alt_path(rom_path, ".srm"), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
 	for (uint32_t a = 0; a < sav_size; a += 256) {
 		for (int i = 0; i < 256; i += 2) { uint16_t w = tst_rd(BSRAM_ADDR + a + i); scratch[i] = w; scratch[i + 1] = w >> 8; }
 		f_write(&f, scratch, 256, &n);
 	}
 	f_close(&f);
-	printf_("save: wrote %s\n", sav_path);
 }
 
 static void sav_poll(void)
@@ -272,17 +279,6 @@ static FIL msu_fd, msu_fa;
 static uint8_t msu_on, msu_aopen, msu_aend;
 static uint32_t msu_ev, msu_dto, msu_aw, msu_loop;
 
-// the ROM's path with its extension replaced (in the scratch buffer's end)
-static const char *msu_path(const char *suffix)
-{
-	char *p = (char *)scratch + 2560;
-	strlcpy_(p, rom_path, 448);
-	char *d = strrchr(p, '.');
-	if (!d || d < strrchr(p, '/')) d = p + strlen(p);
-	strlcpy_(d, suffix, 32);
-	return p;
-}
-
 static void msu_ring(uint32_t a, UINT n) { for (UINT i = 0; i < n; i += 2) tst_wr(a + i, scratch[i] | (scratch[i + 1] << 8)); }
 
 static void msu_stop(void)
@@ -296,7 +292,7 @@ static void msu_stop(void)
 static void msu_start(void)
 {
 	msu_stop();
-	if (sav_size > 0x10000 || f_open(&msu_fd, msu_path(".msu"), FA_READ) != FR_OK) return;
+	if (sav_size > 0x10000 || f_open(&msu_fd, alt_path(rom_path, ".msu"), FA_READ) != FR_OK) return;
 	msu_on = 1; msu_ev = MSU_EV; msu_dto = 0;
 	MSU_CMD = 1;
 }
@@ -359,7 +355,7 @@ static void msu_poll(void)
 		if (msu_aopen) f_close(&msu_fa);
 		msu_aopen = 0;
 		snprintf_(sfx, sizeof(sfx), "-%u.pcm", (unsigned)(ev & 0xFFFF));
-		if (f_open(&msu_fa, msu_path(sfx), FA_READ) == FR_OK) {
+		if (f_open(&msu_fa, alt_path(rom_path, sfx), FA_READ) == FR_OK) {
 			if (f_read(&msu_fa, hdr, 8, &n) == FR_OK && n == 8 && hdr[0] == 0x3155534Du) {
 				msu_aopen = 1; msu_loop = hdr[1];
 				msu_rewind();
@@ -603,7 +599,7 @@ static int load_rom(const char *path)
 	// (the Super FX's RAM is filled past the save, or all of it without one)
 	sav_size = gsu ? 0x10000 : ramsz ? 1024u << ramsz : 0;
 	wram_fill();
-	if (sav_size) sav_load(ramsz ? path : 0); else sav_path[0] = 0;
+	if (sav_size) sav_load(ramsz ? path : 0); else sav_named = 0;
 	sav_size = ramsz ? 1024u << ramsz : 0;
 
 	cfg_shadow = (cfg_shadow & ~0x0F00FFFFu & ~CC_NP2) | c;
@@ -612,6 +608,7 @@ static int load_rom(const char *path)
 	cfg_shadow &= ~CC_COLD;
 	core_write();
 	delay_ms(2);
+	if (path != rom_path) strlcpy_(rom_path, path, sizeof(rom_path));   // (the save and MSU-1 files go by it)
 	msu_start();
 	cfg_shadow |= CC_RUN;
 	core_write();
@@ -626,8 +623,9 @@ static int load_rom(const char *path)
 #define name_pool ((char *)scratch)
 #define NAME_POOL_SIZE ((int)sizeof(scratch))
 static int   pool_used;
-static char *file_names[MAX_FILES];
-static uint8_t file_isdir[MAX_FILES];
+static uint16_t file_off[MAX_FILES];     // [14:0] the name's offset in the pool, [15] a folder
+#define FNAME(i) (name_pool + (file_off[i] & 0x7FFF))
+#define ISDIR(i) (file_off[i] >> 15)
 static int file_count;
 static char cur_dir[128] = "/snes";
 
@@ -637,10 +635,9 @@ static int add_file(const char *name, int dir)
 {
 	int n = strlen(name) + 1;
 	if (file_count >= MAX_FILES || pool_used + n > NAME_POOL_SIZE) return 0;
-	file_names[file_count] = name_pool + pool_used;
+	file_off[file_count++] = pool_used | (dir ? 0x8000 : 0);
 	memcpy(name_pool + pool_used, name, n);
 	pool_used += n;
-	file_isdir[file_count++] = dir;
 	return 1;
 }
 
@@ -674,12 +671,11 @@ static void scan_dir(void)
 	f_closedir(&d);
 	for (int i = 1; i < file_count; i++) for (int j = i; j > 0; j--) {
 		int a = j - 1, b = j;
-		if (!strcmp(file_names[a], "..")) break;
-		int swap = (file_isdir[b] > file_isdir[a]) ||
-		           (file_isdir[b] == file_isdir[a] && strcasecmp(file_names[b], file_names[a]) < 0);
+		if (!strcmp(FNAME(a), "..")) break;
+		int swap = (ISDIR(b) > ISDIR(a)) ||
+		           (ISDIR(b) == ISDIR(a) && strcasecmp(FNAME(b), FNAME(a)) < 0);
 		if (!swap) break;
-		char *t = file_names[a]; file_names[a] = file_names[b]; file_names[b] = t;
-		uint8_t td = file_isdir[a]; file_isdir[a] = file_isdir[b]; file_isdir[b] = td;
+		uint16_t t = file_off[a]; file_off[a] = file_off[b]; file_off[b] = t;
 	}
 }
 
@@ -779,9 +775,9 @@ static void draw_menu(void)
 		for (int i = 0; i < 13; i++) {
 			int n = menu_top + i;
 			if (n >= file_count) break;
-			const char *ic = file_isdir[n] ? (strcmp(file_names[n], "..") ? IC_FOLDER : IC_PARENT) : IC_KICK;
-			const char *nm = !strcmp(file_names[n], "..") ? "Parent folder" :
-			                 is_card_name(file_names[n]) ? (file_names[n][0] == '0' ? "SD card 0" : "SD card 1") : file_names[n];
+			const char *ic = ISDIR(n) ? (strcmp(FNAME(n), "..") ? IC_FOLDER : IC_PARENT) : IC_KICK;
+			const char *nm = !strcmp(FNAME(n), "..") ? "Parent folder" :
+			                 is_card_name(FNAME(n)) ? (FNAME(n)[0] == '0' ? "SD card 0" : "SD card 1") : FNAME(n);
 			if (n == menu_sel) {
 				// (28 columns; the copy keeps the tail off the scroll bar's column)
 				strlcpy_(v, scrolled(nm, 28), 29);
@@ -825,7 +821,7 @@ static void open_files(void)
 	scan_dir();
 	// select the current game
 	for (int i = 0; i < file_count; i++)
-		if (rom_path[0] && !strcmp(file_names[i], basename_(rom_path))) { menu_sel = i; menu_top = i > 6 ? i - 6 : 0; }
+		if (rom_path[0] && !strcmp(FNAME(i), basename_(rom_path))) { menu_sel = i; menu_top = i > 6 ? i - 6 : 0; }
 }
 
 static __attribute__((noinline)) void menu_key(int k)
@@ -886,16 +882,16 @@ static __attribute__((noinline)) void menu_key(int k)
 		case MK_ESC: case MK_BACK: menu_mode = M_MAIN; menu_sel = MI_LOAD; break;
 		case MK_ENTER:
 			if (!file_count) break;
-			if (file_isdir[menu_sel]) {
-				if (!strcmp(file_names[menu_sel], "..")) { char *s = strrchr(cur_dir, '/'); if (s) *s = 0; }
-				else if (is_card_name(file_names[menu_sel])) strlcpy_(cur_dir, file_names[menu_sel], sizeof(cur_dir));
-				else { strlcat_(cur_dir, "/", sizeof(cur_dir)); strlcat_(cur_dir, file_names[menu_sel], sizeof(cur_dir)); }
+			if (ISDIR(menu_sel)) {
+				if (!strcmp(FNAME(menu_sel), "..")) { char *s = strrchr(cur_dir, '/'); if (s) *s = 0; }
+				else if (is_card_name(FNAME(menu_sel))) strlcpy_(cur_dir, FNAME(menu_sel), sizeof(cur_dir));
+				else { strlcat_(cur_dir, "/", sizeof(cur_dir)); strlcat_(cur_dir, FNAME(menu_sel), sizeof(cur_dir)); }
 				menu_sel = menu_top = 0;
 				scan_dir();
 			}
 			else {
-				char path[PATH_LEN];
-				snprintf_(path, sizeof(path), "%s/%s", cur_dir, file_names[menu_sel]);
+				static char path[PATH_LEN];   // (static: load_rom's calls go deep)
+				snprintf_(path, sizeof(path), "%s/%s", cur_dir, FNAME(menu_sel));
 				draw_footer("Loading...", 0); osd_update();
 				if (load_rom(path)) {
 					strlcpy_(rom_path, path, sizeof(rom_path));
@@ -910,7 +906,7 @@ static __attribute__((noinline)) void menu_key(int k)
 		default:
 			if (k > 0 && k < 0x100)
 				for (int i = 0; i < file_count; i++)
-					if (tolower(file_names[i][0]) == k) { menu_sel = i; break; }
+					if (tolower(FNAME(i)[0]) == k) { menu_sel = i; break; }
 			break;
 		}
 		if (menu_sel < menu_top) menu_top = menu_sel;
@@ -1000,8 +996,11 @@ int main(void)
 	uint16_t pad_prev = 0;
 	for (;;) {
 		input_poll();
-		if (rom_loaded) sav_poll();
-		if (!(osd_visible() && menu_mode == M_FILES)) msu_poll();
+		// (not while the menu's game list has the scratch buffer)
+		if (!(osd_visible() && menu_mode == M_FILES)) {
+			if (rom_loaded) sav_poll();
+			msu_poll();
+		}
 		POST = 0x80 | ((millis() >> 9) & 0x3F);
 		pad_menu_poll();
 		if (input_take_menu_toggle()) { if (osd_visible()) menu_close(); else menu_open(); }

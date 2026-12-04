@@ -2,7 +2,13 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.18.
+version 0.19.
+
+**New in 0.19:** fixes 0.17 and 0.18, where loading a game from the menu's
+list could fail with "Can't open the file" and then lose the SD card until
+the core was restarted (the control CPU ran out of stack). The settings file
+is no longer given a new `/snes` folder if the card has none: make the folder
+(build_all.bat does).
 
 **New in 0.18:** MSU-1. Put a game's MSU-1 pack next to its ROM, named as the
 ROM: `Game.sfc`, `Game.msu` (the data file, needed even if it is empty) and

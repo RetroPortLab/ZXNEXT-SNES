@@ -400,8 +400,15 @@ int main(int argc, char **argv)
 		}
 		// joystick test: hold up + fire 1 from 150 ms (pins active low: {p9,p6,p4,p3,p2,p1});
 		// TB_RUN=ms,ms,...: press Run (both fire buttons) for 150 ms at those times instead
+		// TB_JOY=ms:pins,ms:pins,...: the joystick pins (hex, active low) from each time on
+		static const char *joy_at = getenv("TB_JOY");
+		if (joy_at && sys_cycles % 4290 == 0) {
+			double ms = sys_cycles / 42923.077; int want = 0x3F;
+			for (const char *q = joy_at; *q; ) { double r = atof(q); const char *c = strchr(q, ':'); if (c && ms >= r) want = (int)strtol(c + 1, 0, 16); q = strchr(q, ','); if (!q) break; q++; }
+			if (want != top->joy_pins) { top->joy_pins = want; printf("[tb] %.0f ms: joystick pins %02X\n", ms, want); }
+		}
 		static const char *run_at = getenv("TB_RUN");
-		if (!run_at) { if (sys_cycles == (uint64_t)(150 * 42923)) { top->joy_pins = 0x3F & ~0x10 & ~0x01; printf("[tb] joystick: up + fire 1\n"); } }
+		if (joy_at) ; else if (!run_at) { if (sys_cycles == (uint64_t)(150 * 42923)) { top->joy_pins = 0x3F & ~0x10 & ~0x01; printf("[tb] joystick: up + fire 1\n"); } }
 		else if (sys_cycles % 4290 == 0) {
 			double ms = sys_cycles / 42923.077; bool on = false;
 			for (const char *q = run_at; *q; ) { double r = atof(q); if (ms >= r && ms < r + 150) on = true; q = strchr(q, ','); if (!q) break; q++; }
