@@ -123,7 +123,7 @@ begin
 	port map(
 		CLK     => MCLK,
 		RST_N   => RST_N,
-		IN_CLK  => 2147727,
+		IN_CLK  => 2146154,	-- SNESNext: the master clock /10 (21.4615 MHz)
 		OUT_CLK => DSP_CLK,
 		CE      => DSP_CE
 	);
@@ -358,7 +358,7 @@ begin
 			CC_TM_CNT <= (others => '0');
 		elsif rising_edge(MCLK) then
 			CC_TM_DIV <= CC_TM_DIV + 1;
-			if CC_TM_DIV = 21477270*60-1 then
+			if CC_TM_DIV = 21461538*60-1 then	-- SNESNext: a minute of the 21.4615 MHz master clock
 				CC_TM_DIV <= 0;
 				if CC_TM_CNT = 0 then
 					CC_SR(1) <= CC_TM_ON;

@@ -15,25 +15,26 @@ set_property BITSTREAM.CONFIG.USERID 0x534E4553 [current_design]
 create_clock -period 20.000 -name clk50 [get_ports clock_50_i]
 
 # clk_sys (control CPU, SRAM) and clk_snes (the console, half of clk_sys,
-# same VCO) are timed together; the SRAM controller reads the console's bus
+# same VCO: mmcm CLKOUT0 at 19.5 and CLKOUT1 at 39) are timed together; the SRAM controller reads the console's bus
 # directly.  The output clocks (480p, 720p) only meet them through the video
 # line buffer, the audio sample and toggle synchronisers, and quasi-static
 # settings: asynchronous.
 set_clock_groups -asynchronous \
-  -group [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT4 clocks/mmcm/CLKOUT6}]] \
-  -group [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT0 clocks/mmcm/CLKOUT1 clocks/mmcm/CLKOUT2 clocks/mmcm/CLKOUT3 clocks/pll/CLKOUT0 clocks/pll/CLKOUT1}]]
+  -group [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT0 clocks/mmcm/CLKOUT1}]] \
+  -group [get_clocks -of_objects [get_pins {clocks/pllv/CLKOUT0 clocks/pllv/CLKOUT1 clocks/pllv/CLKOUT2 clocks/pll/CLKOUT0 clocks/pll/CLKOUT1}]]
 # the output runs from the 480p clocks or the 720p ones (BUFGMUX), never both
 set_clock_groups -logically_exclusive \
-  -group [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT1 clocks/mmcm/CLKOUT2 clocks/mmcm/CLKOUT3}]] \
+  -group [get_clocks -of_objects [get_pins {clocks/pllv/CLKOUT0 clocks/pllv/CLKOUT1 clocks/pllv/CLKOUT2}]] \
   -group [get_clocks -of_objects [get_pins {clocks/pll/CLKOUT0 clocks/pll/CLKOUT1}]]
 
-# The flash's quad-read clock is not related to the others.  It meets clk_sys
+# The flash's quad-read clock (82.5 MHz, pll CLKOUT2) is treated as not
+# related to the others.  It meets clk_sys
 # through toggle synchronisers, and the SNES's clock directly (flash_qread.v
 # play mode): the address is taken at least two of its clocks (24 ns) after
 # the SNES put it out, and the byte is back at least 49 ns before the SNES
 # takes it, so the paths are only bounded.
-set_max_delay -datapath_only 18.0 -from [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT4 clocks/mmcm/CLKOUT6}]] -to [get_clocks -of_objects [get_pins clocks/pll/CLKOUT2]]
-set_max_delay -datapath_only 20.0 -from [get_clocks -of_objects [get_pins clocks/pll/CLKOUT2]] -to [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT4 clocks/mmcm/CLKOUT6}]]
+set_max_delay -datapath_only 18.0 -from [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT0 clocks/mmcm/CLKOUT1}]] -to [get_clocks -of_objects [get_pins clocks/pll/CLKOUT2]]
+set_max_delay -datapath_only 20.0 -from [get_clocks -of_objects [get_pins clocks/pll/CLKOUT2]] -to [get_clocks -of_objects [get_pins {clocks/mmcm/CLKOUT0 clocks/mmcm/CLKOUT1}]]
 
 # asynchronous inputs and slow outputs; the SRAM gets two clocks (47 ns)
 # per access edge from the controller's state machine

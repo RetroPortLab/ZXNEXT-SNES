@@ -2,7 +2,13 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.11.
+version 0.12.
+
+**New in 0.12:** clean HDMI clocks and near-true console speed. 480p is
+exactly 27.000 MHz with every line 858 clocks (some screens read 0.11's
+uneven lines as 721 x 480), and 720p is a standard 74.25 MHz with 1573-clock
+lines (was 70.66 MHz). The SNES runs at 21.4615 MHz, 0.07 % slower than a real
+one (0.11 was 0.5 % fast), and the sound chip at its real rate.
 
 **New in 0.11:** fussy SD cards (retries, a CRC check on what is read, and an
 automatic slower clock for a card that fails); **Start + Z** on a 6-button Mega Drive
@@ -77,13 +83,18 @@ The menu firmware comes ready-built (`fw/hex/fw_?.hex`); `make` in `fw/`
   RAM are block RAM; ROM, work RAM and save RAM are in the 4 MB SRAM, read at
   each bus cycle's SYSCLKR_CE (as MiSTer's SDRAM) and ready 2 master clocks
   later.
-- `next/clocks_snes.v`: one MMCM (VCO 950 MHz) for the master clock, the
-  control CPU and 480p, and a PLL for 720p at master clock x 36/11, so a SNES
-  line is exactly three 1488-clock 720p lines.
+- `next/clocks_snes.v`: an integer PLL off the 50 MHz oscillator for 480p
+  (27.000 / 135 MHz); from that, an MMCM for the console (master clock
+  27 x 31/39 = 21.4615 MHz, and twice it for the control CPU and SRAM) and a
+  PLL for 720p (74.25 / 371.25 MHz) and the flash (82.5 MHz). A SNES line
+  (1364 master clocks) is then exactly two 858-clock 480p lines or three
+  1573-clock 720p lines.
 - `next/video_snes.v`: a 4-line buffer; 720p shows each line three times and
   each dot as 4 pixels (2 in hires), 1024 pixels wide; 480p twice, 704 wide.
-  The output is locked to the console each frame, its length worked out from
-  the last frame of the same field, so it runs in step without adjusting.
+  Every line is 858 (480p) or 1573 (720p) clocks, and a frame is 2 or 3
+  lines per SNES line, taken from the last frame of the same field, so the
+  output runs in step without adjusting. One line in the vertical blanking
+  takes up the SNES's short line (4 master clocks, every second NTSC frame).
 - `sim/`: Verilator simulation (`ROM=game.sfc sim/build.sh 600`).
 
 ## Licence
@@ -121,7 +132,7 @@ NEXTSNES's own core slot, and is read from there as the game runs.
   and the hardware itself (`next/host_soc.v`) refuses any erase or program
   below the first core slot, whatever the firmware asks.
 - While a 4 MB game runs the flash is left in its "continuous read" mode
-  (`next/flash_qread.v`): a byte takes 16 clocks at 83 MHz, 193 ns, inside
+  (`next/flash_qread.v`): a byte takes 16 clocks at 82.5 MHz, 194 ns, inside
   the SNES's shortest 278 ns cycle. Going back to the Next from the menu
   takes it out of that mode. Switching the Next off does too.
 - Super FX games are all 2 MB or less and never use the flash.

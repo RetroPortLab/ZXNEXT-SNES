@@ -8,9 +8,10 @@
 //   SRAM          ROM, work RAM and cartridge save RAM
 //   block RAM     64 KB video RAM, 64 KB sound RAM
 //
-// Clocks: clk_snes is the master clock (21.591 MHz); clk_sys (twice it,
-// from the same MMCM output edges) runs the control CPU, the SRAM and the
-// joystick scan.
+// Clocks: clk_snes is the master clock (21.4615 MHz, 27 x 31/39: 0.07 %
+// slower than a real SNES); clk_sys (twice it, 42.9231 MHz, from the same
+// MMCM with aligned edges) runs the control CPU, the SRAM and the joystick
+// scan.  (Until 0.11: 21.591 / 43.182 MHz, 0.5 % fast.)
 //
 // core_cfg (control CPU register 0x1C):
 //   [7:0]   ROM type (MiSTer's map_ctrl: [3:0] map, [7:4] chip)
@@ -35,8 +36,8 @@
 module snesnext_core #(
 	parameter FW_HEX = "fw.hex"
 )(
-	input         clk_sys,       // 43.182 MHz
-	input         clk_snes,      // 21.591 MHz, clk_sys / 2, edges aligned
+	input         clk_sys,       // 42.9231 MHz
+	input         clk_snes,      // 21.4615 MHz, clk_sys / 2, edges aligned
 	input         reset,
 
 	// SRAM
@@ -151,8 +152,8 @@ localparam FW_WORDS = 10240;    // 40 KB, 10 block RAMs (fw_a.hex ... fw_j.hex)
 host_soc #(
 	.FW_HEX   (FW_HEX),
 	.RAM_WORDS(FW_WORDS),
-	.MS_DIV   (43181),
-	.UART_DIV (375),
+	.MS_DIV   (42922),          // 42.9231 MHz: 42923 clocks a ms
+	.UART_DIV (372),            // 373 clocks a bit: 115075 baud
 	.STACK    (FW_WORDS * 4)
 ) soc (
 	.clk          (clk_sys),
@@ -225,7 +226,7 @@ flash_qread fq
 next_keyb keyb (.clk(clk_sys), .row_n(keyb_row_n), .col_n(keyb_col_n), .matrix(keyb_matrix));
 
 wire md_en = core_cfg[21];
-next_joystick #(.SLOT(86364), .STEP(516), .MID(457)) joy
+next_joystick #(.SLOT(85845), .STEP(514), .MID(455)) joy   // 2 ms, 12 us at 42.9231 MHz
 (
 	.clk  (clk_sys),
 	.p1(joy_pins[0]), .p2(joy_pins[1]), .p3(joy_pins[2]), .p4(joy_pins[3]), .p6(joy_pins[4]), .p9(joy_pins[5]),
@@ -882,12 +883,13 @@ always @(posedge clk_sys) begin al <= AUDIO_L; ar <= AUDIO_R; end
 assign pcm_l = al;
 assign pcm_r = ar;
 
-// 48 kHz: add 48, wrap at 43182
+// 48 kHz from 42.9231 MHz (27 x 62/39): add 13, wrap at 11625 (exact:
+// 48000 x 11625/13 = 42923077)
 reg [15:0] aacc = 0;
 always @(posedge clk_sys) begin
 	pcm_ce <= 0;
-	if (aacc >= 16'd43182 - 16'd48) begin aacc <= aacc + 16'd48 - 16'd43182; pcm_ce <= 1; end
-	else aacc <= aacc + 16'd48;
+	if (aacc >= 16'd11625 - 16'd13) begin aacc <= aacc + 16'd13 - 16'd11625; pcm_ce <= 1; end
+	else aacc <= aacc + 16'd13;
 end
 
 sigma_delta dac_l (.clk(clk_sys), .din(pcm_l), .dout(audio_l));

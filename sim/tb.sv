@@ -104,7 +104,7 @@ always @(posedge clk_sys) begin
 	if (core.st == 1 && core.who == 1) tr_wrd <= tr_wrd + 1;
 	if (core.st == 3 && core.who != 3) tr_wr <= tr_wr + 1;
 	tr_n <= tr_n + 1;
-	if (tr_n == 4318200) begin
+	if (tr_n == 4292308) begin   // 100 ms of 42.923 MHz
 		$display("[tb] snes: rom rd %0d, wram rd %0d, ram wr %0d; lines %0d, clocks %0d", tr_rom, tr_wrd, tr_wr, dbg_snes_lines, dbg_frame_clks);
 		tr_n <= 0; tr_rom <= 0; tr_wr <= 0; tr_wrd <= 0;
 	end

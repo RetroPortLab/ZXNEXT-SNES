@@ -161,7 +161,7 @@ struct HdmiCheck {
 			if (t4[q0] >= 0 && !(q0 == 0b1011001100)) sym = t4[q0] & 3; }
 		if (sym < 0) return;                       // video: syncs hold
 		int h = sym & 1, v = (sym >> 1) & 1;
-		if (hsv && !h) { if (hs_fall >= 0) { int p = clk - hs_fall; if (sframes == 15 && (p < 856 || p > 857)) printf("[sync] line %d period %d pulse-before %d\n", hcount, p, last_w); if (p < hper_min) hper_min = p; if (p > hper_max) hper_max = p; } hs_fall = clk; hcount++; }
+		if (hsv && !h) { if (hs_fall >= 0) { int p = clk - hs_fall; if (sframes == 15 && p != 858) printf("[sync] line %d period %d pulse-before %d\n", hcount, p, last_w); if (p < hper_min) hper_min = p; if (p > hper_max) hper_max = p; } hs_fall = clk; hcount++; }
 		if (!hsv && h && hs_fall >= 0) { int w = clk - hs_fall; last_w = w; if (w < hw_min) hw_min = w; if (w > hw_max) hw_max = w; }
 		if (vsv && !v) {
 			if (sframes < 30 && vs_fall >= 0) printf("[sync] frame %d: %d hsyncs, h period %d-%d, h pulse %d-%d, vsync %ld clocks before was %d wide, vsync starts %ld clocks after an hsync\n",
@@ -354,17 +354,20 @@ int main(int argc, char **argv)
 		if (getenv("FLASHJUNK")) memset(&flash->mem[0x01100000 + 0x220000 - 0x20000], 0x5A, 16);   // something else in the area
 	}
 	top->eval();
-	// time unit: 1/18 of a VCO period: clk_sys 22 x 18, clk_pix 35 x 18,
-	// 720p clock 30.25 x 20/45 x 18 = 242
+	// half periods in one time unit, in the clocks' real ratios (0.12):
+	// clk_pix 27.000 MHz 132990, clk_sys 27 x 62/39 MHz 83655, 720p
+	// 74.25 MHz 48360, flash 82.5 MHz 43524 (clk_snes: every second clk_sys
+	// rising edge)
+	const uint64_t HS = 83655, HP = 132990, HH = 48360, HF = 43524;
 	uint64_t t = 0, sys_cycles = 0;
 	int last_frames = 0;
-	uint64_t next_sys = 198, next_pix = 315, next_hd = 121, next_fl = flash ? 103 : ~0ull;
+	uint64_t next_sys = HS, next_pix = HP, next_hd = HH, next_fl = flash ? HF : ~0ull;
 	for (;;) {
 		uint64_t nt = next_sys < next_pix ? next_sys : next_pix;
 		if (next_hd < nt) nt = next_hd;
 		if (next_fl < nt) nt = next_fl;
 		t = nt;
-		if (t == next_fl) { top->clk_fl = !top->clk_fl; next_fl += 103; }
+		if (t == next_fl) { top->clk_fl = !top->clk_fl; next_fl += HF; }
 		bool hd = top->hdmi720;
 		if (t == next_hd) {
 			if (hd) {
@@ -375,22 +378,22 @@ int main(int argc, char **argv)
 				top->eval();
 				if (top->clk_vid) { hdmichk.tick(hq0, hq1, hq2, hde, 0); hdmi.tick(hq0, hq1, hq2, 0, hde); }
 			}
-			next_hd += 121;
+			next_hd += HH;
 		}
 		if (t == next_sys) {
-			top->clk_sys = !top->clk_sys; next_sys += 198;
+			top->clk_sys = !top->clk_sys; next_sys += HS;
 			if (top->clk_sys) top->clk_snes = !top->clk_snes;
 			if (top->clk_sys) { sys_cycles++; if (sys_cycles == 20) top->reset = 0; }
 		}
 		static int pq0, pq1, pq2, pde, pvs;
-		if (t == next_pix) { if (!top->clk_pix) { pq0 = top->tmds0; pq1 = top->tmds1; pq2 = top->tmds2; pde = top->de_tx; pvs = !top->vga_vs; video15.tick(); if (!hd) hdcap.tick(top->de_tx, top->rgb_tx); } top->clk_pix = !top->clk_pix; if (!hd) top->clk_vid = top->clk_pix; next_pix += 315; }
+		if (t == next_pix) { if (!top->clk_pix) { pq0 = top->tmds0; pq1 = top->tmds1; pq2 = top->tmds2; pde = top->de_tx; pvs = !top->vga_vs; video15.tick(); if (!hd) hdcap.tick(top->de_tx, top->rgb_tx); } top->clk_pix = !top->clk_pix; if (!hd) top->clk_vid = top->clk_pix; next_pix += HP; }
 		top->eval();
 		if (flash) flash->step(top);
-		if (top->clk_sys && t + 198 == next_sys) { if (top->sd_cs_n && top->sd_cs1_n) top->sd_miso = 1; sd.tick(); sd1.tick(); uart.tick(); if (top->pcm_ce) { int v = (int16_t)top->pcm_l; if (v < 0) v = -v; if (v > pcm_max) pcm_max = v; static FILE *af = fopen("audio.raw", "wb"); int16_t sv = (int16_t)top->pcm_l; fwrite(&sv, 2, 1, af); } }
-		if (top->clk_pix && t + 315 == next_pix) { video.tick(); if (!hd) { hdmichk.tick(pq0, pq1, pq2, pde, pvs); hdmi.tick(pq0, pq1, pq2, 0, pde); } }
+		if (top->clk_sys && t + HS == next_sys) { if (top->sd_cs_n && top->sd_cs1_n) top->sd_miso = 1; sd.tick(); sd1.tick(); uart.tick(); if (top->pcm_ce) { int v = (int16_t)top->pcm_l; if (v < 0) v = -v; if (v > pcm_max) pcm_max = v; static FILE *af = fopen("audio.raw", "wb"); int16_t sv = (int16_t)top->pcm_l; fwrite(&sv, 2, 1, af); } }
+		if (top->clk_pix && t + HP == next_pix) { video.tick(); if (!hd) { hdmichk.tick(pq0, pq1, pq2, pde, pvs); hdmi.tick(pq0, pq1, pq2, 0, pde); } }
 		if (video.frames != last_frames) {
 			last_frames = video.frames;
-			double ms = sys_cycles / 43182.0;
+			double ms = sys_cycles / 42923.077;
 			printf("[tb] %6.1f ms  frame %d  sd reads %llu  core_cfg %08X\n", ms, video.frames, (unsigned long long)sd.reads, top->core_cfg);
 			fflush(stdout);
 			char fn[64]; snprintf(fn, sizeof fn, "frame_%03d.ppm", video.frames); static int every = getenv("TB_EVERY") ? atoi(getenv("TB_EVERY")) : 10; if (video.frames % every == 0) video.save(fn);
@@ -398,14 +401,14 @@ int main(int argc, char **argv)
 		// joystick test: hold up + fire 1 from 150 ms (pins active low: {p9,p6,p4,p3,p2,p1});
 		// TB_RUN=ms,ms,...: press Run (both fire buttons) for 150 ms at those times instead
 		static const char *run_at = getenv("TB_RUN");
-		if (!run_at) { if (sys_cycles == (uint64_t)(150 * 43182)) { top->joy_pins = 0x3F & ~0x10 & ~0x01; printf("[tb] joystick: up + fire 1\n"); } }
+		if (!run_at) { if (sys_cycles == (uint64_t)(150 * 42923)) { top->joy_pins = 0x3F & ~0x10 & ~0x01; printf("[tb] joystick: up + fire 1\n"); } }
 		else if (sys_cycles % 4290 == 0) {
-			double ms = sys_cycles / 43182.0; bool on = false;
+			double ms = sys_cycles / 42923.077; bool on = false;
 			for (const char *q = run_at; *q; ) { double r = atof(q); if (ms >= r && ms < r + 150) on = true; q = strchr(q, ','); if (!q) break; q++; }
 			uint8_t want = on ? (0x3F & ~0x30) : 0x3F;
 			if (want != top->joy_pins) { top->joy_pins = want; printf("[tb] %.0f ms: Run %s\n", ms, on ? "down" : "up"); }
 		}
-		if (sys_cycles / 43182.0 > max_ms) break;
+		if (sys_cycles / 42923.077 > max_ms) break;
 	}
 	video.save("frame.ppm");
 	if (flash) printf("[flash] %d programs, %d erases, %d quad reads; below the floor %d, unknown commands %d\n", flash->n_prog, flash->n_erase, flash->n_qread, flash->n_low, flash->n_unknown);

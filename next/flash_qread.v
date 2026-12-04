@@ -7,7 +7,7 @@
 //             normal mode: the next thing it expects is a command)
 //   4 clocks  nothing (the flash turns round)
 //   8 clocks  the flash sends 4 bytes, a nibble a clock
-// = 30 clocks of clk_fl (83.1 MHz).  READ ONLY: this module can only send
+// = 30 clocks of clk_fl (82.5 MHz).  READ ONLY: this module can only send
 // that one command.
 //
 // Continuous reads (the flash's "performance enhance" mode): when a read's
@@ -54,7 +54,7 @@ module flash_qread
 	output [15:0] ak_dout,
 	output  [6:0] ak_status,
 
-	input         clk_fl,       // 83.1 MHz, not related to clk_sys
+	input         clk_fl,       // 82.5 MHz, not related to clk_sys
 	output        q_mode,       // this module has the flash pins
 	output reg    q_cs_n = 1,
 	output        q_sck,        // gated clk_fl (to CCLK)

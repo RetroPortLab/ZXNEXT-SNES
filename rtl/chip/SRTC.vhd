@@ -57,7 +57,7 @@ begin
 			SEC_TICK <= '0';
 			
 			SEC_DIV <= SEC_DIV + 1;
-			if SEC_DIV = 21477270-1 then
+			if SEC_DIV = 21461538-1 then	-- SNESNext: a second of the 21.4615 MHz master clock
 				SEC_DIV <= 0;
 				SEC_TICK <= '1';
 			end if;

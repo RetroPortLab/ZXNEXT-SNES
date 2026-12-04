@@ -5,8 +5,11 @@ use ieee.numeric_std.all;
 
 package DSP_PKG is  
 
-	constant MCLK_NTSC_FREQ : integer := 21477270;
-	constant MCLK_PAL_FREQ  : integer := 21281370;
+	-- SNESNext: the master clock the core really gets (27 MHz x 31/39, the
+	-- same in PAL), so the APU runs at its real rate (MiSTer: 21477270 and
+	-- 21281370, the real consoles')
+	constant MCLK_NTSC_FREQ : integer := 21461538;
+	constant MCLK_PAL_FREQ  : integer := 21461538;
 	constant ACLK_TYPE_FREQ : integer :=  4096000;
 	constant ACLK_REAL_FREQ : integer :=  4104960;
 	
