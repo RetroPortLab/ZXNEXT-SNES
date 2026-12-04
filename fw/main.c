@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.21"
+#define VERSION "SNESNext 0.22"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -268,13 +268,33 @@ static void sav_poll(void)
 #define MSU_DBUF  0x3D0000u
 #define MSU_ABUF  0x3D8000u
 #define MSU_RING  0x8000u
-#define MSU_CHUNK 512u
+#define MSU_DIRECT 0xF0000000u // f_read "buffer": whole sectors straight into a ring (sd.c); | 1 << 27 the audio ring
 
 static FIL msu_fd, msu_fa;
 static uint8_t msu_on, msu_aopen, msu_aend;
 static uint32_t msu_ev, msu_dto, msu_aw, msu_loop;
 
-static void msu_ring(uint32_t a, UINT n) { for (UINT i = 0; i < n; i += 2) tst_wr(a + i, scratch[i] | (scratch[i + 1] << 8)); }
+// up to max bytes of a file into a ring (0 data, 1 audio) at byte position pos
+// (even).  Whole sectors go straight from the card into the SRAM by hardware
+// (0.22: a video in the .msu wants up to 1 MB/s; through this CPU it was 250
+// KB/s at best); a file position inside a sector, and the file's last part
+// sector, go through the scratch buffer.
+static UINT msu_fill(FIL *f, uint32_t ring, uint32_t pos, UINT max)
+{
+	UINT n = 0, part = 512 - (f_tell(f) & 511);
+	uint32_t rem = f_size(f) - f_tell(f);
+	if (part == 512 && max >= 512 && rem >= 512) {
+		max &= ~511u;
+		if (max > rem) max = rem & ~511u;
+		f_read(f, (void *)(MSU_DIRECT | (ring << 27) | (pos & 0x7FFF)), max, &n);
+		return n;
+	}
+	if (max > part) max = part;
+	f_read(f, scratch, max, &n);
+	for (UINT i = 0; i < n; i += 2)
+		tst_wr((ring ? MSU_ABUF : MSU_DBUF) + ((pos + i) & 0x7FFF), scratch[i] | (scratch[i + 1] << 8));
+	return n;
+}
 
 static void msu_stop(void)
 {
@@ -292,34 +312,37 @@ static void msu_start(void)
 	MSU_CMD = 1;
 }
 
-// the data ring: up to max chunks ahead of the port (whole words: msu_dto
-// even, so after a seek to an odd offset it starts a byte before the port)
+// the data ring: up to max bytes more, kept ahead of the port (whole words:
+// msu_dto is even, so after a seek to an odd offset it starts a byte before
+// the port).  If the port has got ahead of it (a video faster than the card),
+// it skips on to the port instead of staying behind for good.
 static void msu_data(int max)
 {
-	uint32_t dp = MSU_DP;
-	while (max-- && (int32_t)(msu_dto - dp) < (int32_t)(MSU_RING - MSU_CHUNK)) {
-		uint32_t a = msu_dto & (MSU_RING - 1);
-		UINT n, want = MSU_CHUNK - (a & (MSU_CHUNK - 1));
-		if (f_read(&msu_fd, scratch, want, &n) != FR_OK || !n) return;
-		msu_ring(MSU_DBUF + a, (n + 1) & ~1u);
-		msu_dto += n;
+	while (max > 0) {
+		uint32_t dp = MSU_DP;
+		if ((int32_t)(msu_dto - dp) < 0) { msu_dto = dp & ~511u; f_lseek(&msu_fd, msu_dto); }
+		// (never less than a sector: a few odd bytes through the scratch
+		// buffer would leave the file inside a sector, at an odd position)
+		int room = (int)(MSU_RING - 512) - (int)(msu_dto - dp);
+		if (room < 512) return;
+		UINT n = msu_fill(&msu_fd, 0, msu_dto, room < max ? room : max);
+		if (!n) return;
+		msu_dto += n; max -= n;
 	}
 }
 
-// the audio ring: up to max chunks, looping at the end if the game said repeat
+// the audio ring: up to max bytes more, looping at the end if the game said repeat
 static void msu_audio(int max)
 {
-	while (max-- && msu_aopen && !msu_aend) {
-		uint32_t used = (msu_aw - MSU_AP) & 0x1FFF;
-		if (used >= 0x1FFF - MSU_CHUNK / 4) return;
-		uint32_t a = (msu_aw & 0x1FFF) * 4;
-		UINT n, want = MSU_CHUNK - (a & (MSU_CHUNK - 1));
-		if (f_read(&msu_fa, scratch, want, &n) != FR_OK) n = 0;
-		n &= ~3u;
-		if (n) { msu_ring(MSU_ABUF + a, n); msu_aw += n / 4; }
-		if (n < want) {
+	while (max > 0 && msu_aopen && !msu_aend) {
+		int room = (int)(0x1FFF - ((msu_aw - MSU_AP) & 0x1FFF)) * 4 - 512;
+		if (room < 512) return;
+		UINT n = msu_fill(&msu_fa, 1, msu_aw * 4, room < max ? room : max) & ~3u;
+		msu_aw += n / 4; max -= n;
+		if (!n) {
 			if (MSU_EV & (1u << 25)) f_lseek(&msu_fa, 8 + msu_loop * 4);
 			else msu_aend = 1;
+			max -= 4;
 		}
 		MSU_AW = (msu_aw & 0x1FFF) | (msu_aend ? 1u << 16 : 0);
 	}
@@ -331,7 +354,7 @@ static void msu_rewind(void)
 	f_lseek(&msu_fa, 8);
 	msu_aend = 0; msu_aw = 0;
 	MSU_AW = 1u << 17;
-	msu_audio(16);
+	msu_audio(8192);
 }
 
 static void msu_poll(void)
@@ -342,7 +365,7 @@ static void msu_poll(void)
 	if (ch & (1u << 31)) {                 // seek: fill from there, then ready
 		msu_dto = MSU_DP & ~1u;
 		f_lseek(&msu_fd, msu_dto);
-		msu_data(32);
+		msu_data(MSU_RING);
 		MSU_CMD = 1 | 2;
 	}
 	if (ch & (1u << 30)) {                 // track: open <game>-<n>.pcm ("MSU1", loop point, samples)
@@ -361,8 +384,8 @@ static void msu_poll(void)
 	}
 	if ((ch & (1u << 29)) && (ev & (1u << 24)) && msu_aopen && msu_aend && ((msu_aw - MSU_AP) & 0x1FFF) == 0)
 		msu_rewind();                      // played to the end, and played again: from the start
-	msu_data(2);
-	msu_audio(4);
+	msu_data(16384);
+	msu_audio(4096);
 }
 
 // ------------------------------------------------------------ cartridge header

@@ -126,6 +126,32 @@ always @(posedge clk_sys) if (core.soc.cpu.cpuregs[2] != 0 && core.soc.cpu.cpure
 	if (sp_min[31:6] != core.soc.cpu.cpuregs[2][31:6]) $display("[stack] lowest %0d bytes used (sp %05X)", 40960 - core.soc.cpu.cpuregs[2], core.soc.cpu.cpuregs[2]);
 end
 
+reg [23:0] pm_q = 0; reg [11:0] p1_q = 0;
+always @(posedge clk_snes) begin
+	pm_q <= core.pm_s; p1_q <= core.p1;
+	if (core.pm_s != pm_q) $display("[pad] map %06X", core.pm_s);
+	if (core.p1 != p1_q) $display("[pad] p1 %03X (joy_r %02X pads_off %0d)", core.p1, core.jr_s, core.pads_off);
+end
+// every byte the data port gives the console, against msutest.msu's pattern
+integer mbad = 0, mgood = 0, mdiff = 0; reg [31:0] mdp_q = 0;
+always @(posedge clk_snes) if (core.msu.sel && core.SYSCLKF_CE && !core.CPURD_N && core.CA[2:0] == 3'd1 && !core.msu.data_busy) begin : dchk
+	reg [7:0] want;
+	want = (core.msu_dp * 7 + (core.msu_dp >> 8)) & 8'hFF;
+	if (core.msu_q !== want) begin mbad = mbad + 1; if (((core.msu_q - want) & 8'hFF) != mdiff || core.msu_dp != mdp_q + 1) $display("[msu] WRONG from %0d (ring %0d): %0d off", core.msu_dp, core.msu_dp[14:0], (core.msu_q - want) & 8'hFF); mdiff = (core.msu_q - want) & 8'hFF; mdp_q = core.msu_dp; end
+	else begin if (mdiff != 0) $display("[msu] right again from %0d", core.msu_dp); mdiff = 0; mgood = mgood + 1; end
+end
+// MSU-1 data ring: bytes the firmware writes and the console reads, per 50 ms
+integer mw = 0, mr = 0, mt = 0; reg mf_q = 0;
+always @(posedge clk_sys) begin
+	mf_q <= core.msu_fetch_t;
+	if (core.st == 3 && core.who == 3 && core.sram_a[20:14] == 7'b1111010) mw <= mw + 2;
+	if (core.msu_fetch_t != mf_q) mr <= mr + 1;
+	mt <= mt + 1;
+	if (mt == 2146154) begin
+		if (mw != 0 || mr != 0) $display("[msu] data ring: written %0d KB/s, read %0d KB/s; right %0d, wrong %0d", mw * 20 / 1024, mr * 20 / 1024, mgood, mbad);
+		mt <= 0; mw <= 0; mr <= 0;
+	end
+end
 // MSU-1: play / end / track events
 // every ROM byte the console gets, against the SRAM's copy
 reg rqv_q = 0; integer rom_bad = 0;

@@ -2,7 +2,14 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.21.
+version 0.22.
+
+**New in 0.22:** MSU-1 video. A video in a pack's `.msu` file (an intro
+film, say) was garbage in 0.18 to 0.21: the game reads it far faster than
+the menu's CPU could fetch it. Whole SD card blocks now go straight into the
+core's memory by hardware, at twice the card's usual clock (it drops back if
+a block arrives damaged), about 1 MB/s and more; the audio tracks go the same
+way. A card too slow for a video still shows as broken picture.
 
 **New in 0.21:** ordinary games' sound: 0.18 to 0.20 could have noise in it at
 times (the MSU-1 mixer sat where the sound crosses between the core's two
@@ -26,8 +33,8 @@ the usual `MSU1` header and loop point). The core then answers as an MSU-1
 loop point) and play/stop, mixed into the console's sound over HDMI and the
 Next's audio out. Limits: the game's save RAM must be 64 KB or less (the
 pack is streamed into the SRAM past it; every MSU-1 pack we know of is), and
-packs that stream video through the data port may be faster than the SD
-card. To make room the PS/2 mouse support carried over from AmigaNext (it
+packs that stream video through the data port need a card that keeps up
+(see 0.22). To make room the PS/2 mouse support carried over from AmigaNext (it
 drove nothing on the SNES) is gone; PS/2 keyboards are unchanged.
 
 **New in 0.17:** button remapping. The menu's new **Controls** page (it also

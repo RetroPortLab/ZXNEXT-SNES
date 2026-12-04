@@ -114,6 +114,10 @@ module host_soc #(
 	input      [31:0] msu_r0,
 	input      [31:0] msu_r1,
 	input      [31:0] msu_r2,
+	// 0x2D W  [24] stream: the SD burst receiver's data goes straight into the
+	//         SRAM from byte address [21:0] on (even; it wraps inside its
+	//         32 KB), 512 bytes a burst, through the test port's writes
+	//      R  [0] a burst is under way
 	input      [31:0] core_status,
 	input      [31:0] core_status2,
 	// CD drive link (PCENext; MiSTer's hps_ext CD channel).  Firmware side:
@@ -286,6 +290,13 @@ reg        bout_v = 0, bpend = 0;
 // CRC16 (CCITT, as SD data blocks carry) over every bit of the burst: a block
 // received whole with its two CRC bytes leaves 0
 reg [15:0] bcrc = 0;
+// stream (0.22, MSU-1): each word of a burst's first 128 is written to the
+// SRAM as two 16-bit words, instead of waiting for the firmware to read it
+reg        str_on = 0;
+reg [21:1] str_a = 0;
+reg  [7:0] str_n = 0;            // words of the block still to come
+reg  [1:0] str_st = 0;
+wire [21:1] str_a1 = {str_a[21:15], str_a[14:1] + 14'd1};
 
 // ---------------------------------------------------------------- UART (115200 8N1)
 reg  [9:0] uart_sr = 10'h3FF;
@@ -356,6 +367,26 @@ always @(posedge clk) begin
 		end
 		else spi_cnt <= spi_cnt + 8'd1;
 	end
+
+	// stream: the word in bout to the SRAM (the receiver waits while bout_v)
+	case (str_st)
+		2'd0: if (str_on && bout_v) begin
+			if (str_n == 0) bout_v <= 0;       // (the CRC's bytes: checked, not stored)
+			else begin
+				tst_addr <= {2'b00, str_a}; tst_wdata <= bout[15:0]; tst_we <= 1;
+				tst_req_t <= ~tst_req_t; str_st <= 2'd1;
+			end
+		end
+		2'd1: if (tst_req_t == tst_ack_t) begin
+			tst_addr <= {2'b00, str_a1}; tst_wdata <= bout[31:16];
+			tst_req_t <= ~tst_req_t; str_st <= 2'd2;
+		end
+		default: if (tst_req_t == tst_ack_t) begin
+			str_a <= {str_a1[21:15], str_a1[14:1] + 14'd1};
+			str_n <= str_n - 8'd1;
+			bout_v <= 0; str_st <= 2'd0;
+		end
+	endcase
 
 	// burst: capture the finished byte, start the next one
 	if (bpend && !spi_busy) begin
@@ -428,7 +459,8 @@ always @(posedge clk) begin
 				6'h0F: {tst_fast, tst_addr} <= {mem_wdata[24], mem_wdata[23:1]};   // byte address, [24] fast block
 				6'h10: begin tst_wdata <= mem_wdata[15:0]; tst_we <= 1; tst_req_t <= ~tst_req_t; end
 				6'h11: begin tst_we <= 0; tst_req_t <= ~tst_req_t; end
-				6'h18: begin burst_n <= mem_wdata[9:0]; bidx <= 0; bout_v <= 0; bcrc <= 0; end
+				6'h18: begin burst_n <= mem_wdata[9:0]; bidx <= 0; bout_v <= 0; bcrc <= 0; str_n <= 8'd128; end
+				6'h2D: begin str_on <= mem_wdata[24]; str_a <= mem_wdata[21:1]; end
 				6'h19: joy_mask <= mem_wdata[21:0];
 				6'h1B: video_cfg <= mem_wdata[15:0];
 				6'h1C: core_cfg <= mem_wdata;
@@ -477,6 +509,7 @@ always @(posedge clk) begin
 				6'h2A: mem_rdata_io <= msu_r0;
 				6'h2B: mem_rdata_io <= msu_r1;
 				6'h2C: mem_rdata_io <= msu_r2;
+				6'h2D: mem_rdata_io <= {31'd0, burst_n != 0 || bpend || bout_v || str_st != 0};
 				6'h1D: mem_rdata_io <= core_status;
 				6'h1E: mem_rdata_io <= core_status2;
 				6'h22: begin mem_rdata_io <= {cd_pend, cd_taken, 22'd0, cd_evt}; cd_pend <= cd_new; cd_taken <= cd_tk; end   // an event arriving now stays

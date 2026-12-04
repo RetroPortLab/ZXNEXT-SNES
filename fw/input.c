@@ -74,14 +74,11 @@ static const char amiga_chr[0x40] = {
 	'<','z','x','c','v','b','n','m',',','.','/',0,'.','7','8','9',
 };
 
-static int capturing;
-void input_capture(int on) { capturing = on; }
 
 static void key_event(uint8_t amiga, int down)
 {
 	if (osd_visible()) {
 		if (!down) return;
-		if (capturing) { capturing = 0; menu_push(MK_KEY | (amiga & 0x7F)); return; }
 		switch (amiga) {
 		case 0x4C: menu_push(MK_UP); break;
 		case 0x4D: menu_push(MK_DOWN); break;
@@ -131,7 +128,7 @@ static uint8_t ps2_e0_map(uint8_t c)
 	return 0xFF;
 }
 
-static int ps2_e0, ps2_f0, caps_on;
+static int ps2_e0, ps2_f0;
 
 static void ps2_kbd_byte(uint8_t b)
 {
@@ -144,10 +141,6 @@ static void ps2_kbd_byte(uint8_t b)
 
 	if (!ext && b == 0x07) { if (down) hotkey_menu = 1; return; }       // F12: menu
 	if (a == 0xFF) return;
-	if (a == 0x62 && !osd_visible()) {                                 // Caps Lock toggles
-		if (down) { caps_on = !caps_on; amiga_key(0x62, caps_on); }
-		return;
-	}
 	key_event(a, down);
 }
 

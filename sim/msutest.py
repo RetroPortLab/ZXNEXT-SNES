@@ -3,7 +3,7 @@
 # $30 status after the track is selected; $40-$4F 16 bytes by DMA from $2001
 # (offsets 0x1239..); $31 the live status ($2000) ever after; $FF = 5A done.
 import struct, os
-MODE = os.environ.get('MSUMODE', 'once')   # once / repeat / missing
+MODE = os.environ.get('MSUMODE', 'once')   # once / repeat / missing / stream (a 30 fps video: 33024-byte frames by DMA)
 def LDA(a): return [0xAD, a & 0xFF, a >> 8]
 def STA(a): return [0x8D, a & 0xFF, a >> 8]
 def LDI(v): return [0xA9, v]
@@ -21,6 +21,17 @@ c += LDI(0x40) + STA(0x2181) + LDI(0) + STA(0x2182) + STA(0x2183)
 c += LDI(0x08) + STA(0x4300) + LDI(0x80) + STA(0x4301) + LDI(0x01) + STA(0x4302) + LDI(0x20) + STA(0x4303)
 c += LDI(0x00) + STA(0x4304) + LDI(16) + STA(0x4305) + LDI(0) + STA(0x4306) + LDI(1) + STA(0x420B)
 c += LDI(0x5A) + STA(0xFF)
+if MODE == 'stream':   # a video: seek to 0x10000, then a 33024-byte frame by DMA to VRAM every other vblank (30 fps)
+    c += LDI(0x00) + STA(0x2000) + STA(0x2001) + LDI(0x01) + STA(0x2002) + LDI(0) + STA(0x2003)
+    c += LDA(0x2000) + [0x30, 0xFB]
+    c += LDI(0x80) + STA(0x2115)
+    sl = len(c)
+    for _ in range(2):
+        c += LDA(0x4212) + [0x30, 0xFB]          # wait: vblank over
+        c += LDA(0x4212) + [0x10, 0xFB]          # wait: vblank starts
+    c += LDI(0x08) + STA(0x4300) + LDI(0x18) + STA(0x4301) + LDI(0x01) + STA(0x4302) + LDI(0x20) + STA(0x4303) + LDI(0) + STA(0x4304)
+    c += LDI(0x00) + STA(0x4305) + LDI(0x81) + STA(0x4306) + LDI(1) + STA(0x420B)
+    c += [0x4C, sl & 0xFF, 0x80 | (sl >> 8)]
 loop = len(c)
 c += LDA(0x2000) + STA(0x31)
 c += [0x80, (loop - (len(c) + 2)) & 0xFF]
@@ -34,7 +45,7 @@ rom[h + 0x1C:h + 0x20] = b'\xff\xff\x00\x00'
 cs = sum(rom) & 0xFFFF
 rom[h + 0x1C:h + 0x20] = struct.pack('<HH', cs ^ 0xFFFF, cs)
 open('msutest.sfc', 'wb').write(rom)
-open('msutest.msu', 'wb').write(bytes(((i * 7) + (i >> 8)) & 0xFF for i in range(0x10000)))
+open('msutest.msu', 'wb').write(bytes(((i * 7) + (i >> 8)) & 0xFF for i in range(0x180000 if MODE == 'stream' else 0x10000)))
 smp = bytearray(b'MSU1' + struct.pack('<I', 0))
 for i in range(13230):
     v = 8000 if (i // 50) % 2 == 0 else -8000

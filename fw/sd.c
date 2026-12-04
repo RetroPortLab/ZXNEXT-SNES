@@ -91,8 +91,26 @@ static int wait_token(void)
 // a 512-byte data block plus CRC through the hardware burst receiver, which
 // also checks the CRC: 0 = the data arrived damaged (a card or wiring that
 // can't keep up with the clock), so the caller retries and slows down
+// MSU-1 streaming (0.22): a "buffer" at 0xF0000000 or above is not memory: the
+// block goes straight into the SRAM by hardware (host_soc.v's stream), to
+// the data ring or ([27]) the audio ring at position [14:0].  The burst is
+// clocked at twice the usual rate (21 MHz) until a block arrives damaged.
+static uint8_t stream_slow;
 static int rx_block(uint8_t *buf)
 {
+	uint32_t b = (uint32_t)buf;
+	if (b >= 0xF0000000u) {
+		uint32_t ctl = ((uint32_t)card << 1);
+		REG(0x2D) = (1u << 24) | ((b & 0x08000000u) ? 0x3D8000u : 0x3D0000u) | (b & 0x7FFE);
+		if (!stream_slow) SPI_CTRL = ctl;                  // divider 0, CS still low
+		SPI_BURST = 514;
+		while (REG(0x2D) & 1) ;
+		REG(0x2D) = 0;
+		SPI_CTRL = (spi_ctrl_div << 8) | ctl;
+		if (!(SPI_CRC & 1)) return 1;
+		stream_slow = 1;
+		return 0;
+	}
 	SPI_BURST = 514;
 	if (((uint32_t)buf & 3) == 0) {
 		uint32_t *w = (uint32_t *)buf;
