@@ -2,7 +2,16 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.23.
+version 0.24.
+
+**New in 0.24:** the game list shows every game in a folder, however many.
+Until 0.23 a folder showed only as many names as fitted in 3 KB (60 to 70
+games, 160 at most) and the rest were missing. The list now keeps just the
+lines on the screen and reads the folder again as it moves, still in
+alphabetical order, folders first; a very big folder (a thousand games)
+takes a moment per step. Left and right move a page; a letter key goes to
+the first game from that letter on; the list opens at the current game.
+Names longer than 128 characters are not supported.
 
 **New in 0.23:** NTSC games on screens that showed nothing. A real NTSC SNES
 makes one line of every second frame a hair short (4 of 1364 master clocks),
@@ -23,8 +32,8 @@ times (the MSU-1 mixer sat where the sound crosses between the core's two
 clocks); it is taken across first and mixed after, as before 0.18.
 
 **New in 0.20:** on the Controls page, Enter (or fire) on a SNES button's line
-listens for a pad button: press the one you want for it (either port; any key,
-or 5 seconds, cancels). Left/right still steps through the pad buttons.
+listens for a pad button: press the one you want for it (either port; any key
+cancels). Left/right still steps through the pad buttons.
 
 **New in 0.19:** fixes 0.17 and 0.18, where loading a game from the menu's
 list could fail with "Can't open the file" and then lose the SD card until

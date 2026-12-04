@@ -17,6 +17,8 @@ if [ -n "$FLASH" ]; then FWB=build_simfl; FLDEF=-DSIMFLASH; fi
 make -s -C $ROOT/fw B=$FWB EXTRA="-DSIM $FLDEF"
 [ -n "$ROM" ] || { echo "ROM=game.sfc needed"; exit 1; }
 GAME=/snes/$(basename "$ROM"); EXTRA_FILES="$GAME=$ROM"
+# MANY=n: n more (empty) games in /snes, for the file list
+if [ -n "$MANY" ]; then mkdir -p $BD/many; for i in $(seq 1 $MANY); do f=$(printf 'Game_%04d_of_the_long_list_(USA).sfc' $i); [ -f "$BD/many/$f" ] || head -c 16 /dev/zero > "$BD/many/$f"; EXTRA_FILES="$EXTRA_FILES /snes/$f=$BD/many/$f"; done; fi
 # MSU-1 files next to the ROM go on the card too (<game>.msu, <game>-<n>.pcm)
 for f in "${ROM%.*}".msu "${ROM%.*}"-*.pcm; do [ -f "$f" ] && EXTRA_FILES="$EXTRA_FILES /snes/$(basename "$f")=$f"; done
 if [ -n "$FLASH" ]; then

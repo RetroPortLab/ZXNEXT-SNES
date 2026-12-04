@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.23"
+#define VERSION "SNESNext 0.24"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -639,28 +639,53 @@ static int load_rom(const char *path)
 }
 
 // ------------------------------------------------------------ file list
-// (the names share the 3 KB scratch buffer; loading a game overwrites them,
-// and the list is read again when it next opens)
-#define MAX_FILES 160
-#define name_pool ((char *)scratch)
-#define NAME_POOL_SIZE ((int)sizeof(scratch))
-static int   pool_used;
-static uint16_t file_off[MAX_FILES];     // [14:0] the name's offset in the pool, [15] a folder
-#define FNAME(i) (name_pool + (file_off[i] & 0x7FFF))
-#define ISDIR(i) (file_off[i] >> 15)
-static int file_count;
+// (0.24) Only the lines on the screen are held: a window of WIN entries of
+// the folder, in the scratch buffer (loading a game overwrites it, and the
+// list is read again when it next opens).  The folder is read through once
+// each time the window moves, picking the entries next after (or before) a
+// given one in the list's order: so a folder can hold any number of games.
+// (Until 0.23 every name was kept, and a folder showed only what fitted in
+// 3 KB, some 60 to 70 games.)
+// An entry is a class (0 the parent folder / the other card, 1 a folder, 2 a
+// game) and its name; the order is by class, then name without case.
+#define WIN  13
+#define SLOT 130                          // class, a name of up to FF_MAX_LFN, 0
+#define SLOTP(i) ((char *)scratch + (i) * SLOT)
+#define WKEY  SLOTP(WIN)                  // the entry the window is taken after / before
+#define WCAND SLOTP(WIN + 1)              // the entry being looked at
+#define FNAME(n) (SLOTP((n) - menu_top) + 1)
+#define ISDIR(n) (SLOTP((n) - menu_top)[0] < 2)
+static int menu_mode, menu_sel, menu_top;
+static int file_count, wn, wrank;         // entries in the folder, in the window, before the window (forward)
+static uint8_t wmode, wkeyed;             // 0 after the key, 1 from the key on, 2 before the key
 static char cur_dir[128] = "/snes";
 
 static const char *basename_(const char *p) { const char *s = strrchr(p, '/'); return s ? s + 1 : p; }
 
-static int add_file(const char *name, int dir)
+static char *mk_entry(char *e, int cls, const char *name) { e[0] = cls; strlcpy_(e + 1, name, SLOT - 1); return e; }
+static int ecmp(const char *a, const char *b) { return a[0] != b[0] ? a[0] - b[0] : strcasecmp(a + 1, b + 1); }
+
+static void win_add(int cls, const char *name)
 {
-	int n = strlen(name) + 1;
-	if (file_count >= MAX_FILES || pool_used + n > NAME_POOL_SIZE) return 0;
-	file_off[file_count++] = pool_used | (dir ? 0x8000 : 0);
-	memcpy(name_pool + pool_used, name, n);
-	pool_used += n;
-	return 1;
+	char *c = mk_entry(WCAND, cls, name);
+	int i;
+	file_count++;
+	if (wkeyed) {
+		int d = ecmp(c, WKEY);
+		if (wmode == 2 ? d >= 0 : wmode ? d < 0 : d <= 0) { if (wmode != 2) wrank++; return; }
+	}
+	if (wmode != 2) {                     // the WIN smallest: the last one drops out
+		for (i = wn; i > 0 && ecmp(c, SLOTP(i - 1)) < 0; i--) ;
+		if (i >= WIN) return;
+		if (wn < WIN) wn++;
+		memmove(SLOTP(i + 1), SLOTP(i), (wn - 1 - i) * SLOT);
+	}
+	else {                                // the WIN largest: the first one drops out
+		for (i = 0; i < wn && ecmp(c, SLOTP(i)) > 0; i++) ;
+		if (wn < WIN) { memmove(SLOTP(i + 1), SLOTP(i), (wn - i) * SLOT); wn++; }
+		else { if (!i) return; i--; memmove(SLOTP(0), SLOTP(1), i * SLOT); }
+	}
+	memcpy(SLOTP(i), c, SLOT);
 }
 
 // the top of a card: "", "/", "0:", "0:/", "1:", "1:/"
@@ -671,15 +696,19 @@ static int at_root(const char *p)
 }
 static int is_card_name(const char *n) { return (n[0] == '0' || n[0] == '1') && n[1] == ':' && !n[2]; }
 
-static void scan_dir(void)
+// read the folder: the window becomes the entries after / from / before key
+// (any entry, or one made in WKEY); without a key, the folder's first
+static void win_load(const char *key, int mode)
 {
 	DIR d; FILINFO fi;
-	file_count = 0; pool_used = 0;
-	if (!at_root(cur_dir)) add_file("..", 1);
+	wkeyed = key != 0; wmode = mode;
+	if (key) memmove(WKEY, key, SLOT);
+	file_count = wn = wrank = 0;
+	if (!at_root(cur_dir)) win_add(0, "..");
 	else if (card_ok[0] && card_ok[1]) {
 		// at the top of a card: the other card is a folder too
 		int here = (cur_dir[0] && cur_dir[1] == ':') ? cur_dir[0] - '0' : home_card;
-		add_file(here ? "0:" : "1:", 1);
+		win_add(0, here ? "0:" : "1:");
 	}
 	if (f_opendir(&d, cur_dir[0] ? cur_dir : "/") != FR_OK) return;
 	while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
@@ -688,17 +717,21 @@ static void scan_dir(void)
 		const char *ext = strrchr(fi.fname, '.');
 		int match = ext && (!strcasecmp(ext, ".sfc") || !strcasecmp(ext, ".smc") || !strcasecmp(ext, ".bin"));
 		if (!dir && !match) continue;
-		if (!add_file(fi.fname, dir)) break;
+		win_add(dir ? 1 : 2, fi.fname);
 	}
 	f_closedir(&d);
-	for (int i = 1; i < file_count; i++) for (int j = i; j > 0; j--) {
-		int a = j - 1, b = j;
-		if (!strcmp(FNAME(a), "..")) break;
-		int swap = (ISDIR(b) > ISDIR(a)) ||
-		           (ISDIR(b) == ISDIR(a) && strcasecmp(FNAME(b), FNAME(a)) < 0);
-		if (!swap) break;
-		uint16_t t = file_off[a]; file_off[a] = file_off[b]; file_off[b] = t;
+}
+
+// the window from the folder's first entry, or from the game called name on
+static void win_start(const char *name)
+{
+	if (name) {
+		win_load(mk_entry(WKEY, 2, name), 1);
+		menu_top = wrank;
+		if (wn) { menu_sel = menu_top; return; }
 	}
+	win_load(0, 0);
+	menu_sel = menu_top = 0;
 }
 
 // ------------------------------------------------------------ menu
@@ -706,12 +739,10 @@ enum { M_MAIN, M_FILES, M_OPTS, M_CTRL };
 enum { MI_LOAD, MI_RESET, MI_CTRL, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
 // the Controls page: pads, then the eight SNES buttons
 enum { CI_MDPAD, CI_SWAP, CI_BTN0, CI_DEFAULT = CI_BTN0 + 8, CI_BACK, CTRL_ITEMS };
-static int menu_mode, menu_sel, menu_top;
 // Controls page, Enter on a SNES button: the next pad button pressed becomes
 // its button.  1 waiting for every button up (the fire that chose the line),
 // 2 listening, 3 waiting for that button up again
 static uint8_t cap_state;
-static uint32_t cap_t;
 
 // a selected name too long for its line scrolls: a pause, along to its end,
 // a pause, back to the start
@@ -803,7 +834,7 @@ static void draw_menu(void)
 		draw_title("Choose a game");
 		for (int i = 0; i < 13; i++) {
 			int n = menu_top + i;
-			if (n >= file_count) break;
+			if (i >= wn) break;
 			const char *ic = ISDIR(n) ? (strcmp(FNAME(n), "..") ? IC_FOLDER : IC_PARENT) : IC_KICK;
 			const char *nm = !strcmp(FNAME(n), "..") ? "Parent folder" :
 			                 is_card_name(FNAME(n)) ? (FNAME(n)[0] == '0' ? "SD card 0" : "SD card 1") : FNAME(n);
@@ -840,17 +871,14 @@ static void menu_close(void) { cap_state = 0; osd_show(0); pads_hold = 1; core_w
 static void open_files(void)
 {
 	menu_mode = M_FILES;
-	menu_sel = menu_top = 0;
 	// start in the folder of the current game
 	if (rom_path[0]) {
 		strlcpy_(cur_dir, rom_path, sizeof(cur_dir));
 		char *s = strrchr(cur_dir, '/'); if (s) *s = 0;
 		DIR d; if (f_opendir(&d, cur_dir[0] ? cur_dir : "/") != FR_OK) strcpy(cur_dir, "/snes"); else f_closedir(&d);
 	}
-	scan_dir();
-	// select the current game
-	for (int i = 0; i < file_count; i++)
-		if (rom_path[0] && !strcmp(FNAME(i), basename_(rom_path))) { menu_sel = i; menu_top = i > 6 ? i - 6 : 0; }
+	// from the current game on (or wherever its name would come)
+	win_start(rom_path[0] ? basename_(rom_path) : 0);
 }
 
 static __attribute__((noinline)) void menu_key(int k)
@@ -906,10 +934,27 @@ static __attribute__((noinline)) void menu_key(int k)
 	}
 	else {
 		switch (k) {
-		case MK_UP:   if (menu_sel > 0) menu_sel--; break;
-		case MK_DOWN: if (menu_sel < file_count - 1) menu_sel++; break;
-		case MK_LEFT:  menu_sel = menu_sel > 12 ? menu_sel - 12 : 0; break;
-		case MK_RIGHT: menu_sel = menu_sel + 12 < file_count ? menu_sel + 12 : (file_count ? file_count - 1 : 0); break;
+		// (the window follows the selection: a line at a time, or a page)
+		case MK_UP:
+			if (menu_sel <= 0) break;
+			if (--menu_sel < menu_top) {
+				int e = menu_top + wn - 1;
+				win_load(SLOTP(wn - 1), 2); menu_top = e - wn;
+				if (wn < WIN) { win_load(0, 0); menu_top = 0; }   // (a short window near the top: show all it can)
+			}
+			break;
+		case MK_DOWN:
+			if (menu_sel >= file_count - 1) break;
+			if (++menu_sel >= menu_top + wn) { win_load(SLOTP(0), 0); menu_top++; }
+			break;
+		case MK_LEFT:
+			if (menu_top < WIN) win_start(0);
+			else { win_load(SLOTP(0), 2); menu_top -= wn; menu_sel = menu_top; }
+			break;
+		case MK_RIGHT:
+			if (menu_top + wn < file_count) { menu_top += wn; win_load(SLOTP(wn - 1), 0); menu_sel = menu_top; }
+			else if (file_count) menu_sel = file_count - 1;
+			break;
 		case MK_ESC: case MK_BACK: menu_mode = M_MAIN; menu_sel = MI_LOAD; break;
 		case MK_ENTER:
 			if (!file_count) break;
@@ -917,8 +962,7 @@ static __attribute__((noinline)) void menu_key(int k)
 				if (!strcmp(FNAME(menu_sel), "..")) { char *s = strrchr(cur_dir, '/'); if (s) *s = 0; }
 				else if (is_card_name(FNAME(menu_sel))) strlcpy_(cur_dir, FNAME(menu_sel), sizeof(cur_dir));
 				else { strlcat_(cur_dir, "/", sizeof(cur_dir)); strlcat_(cur_dir, FNAME(menu_sel), sizeof(cur_dir)); }
-				menu_sel = menu_top = 0;
-				scan_dir();
+				win_start(0);
 			}
 			else {
 				static char path[PATH_LEN];   // (static: load_rom's calls go deep)
@@ -935,13 +979,10 @@ static __attribute__((noinline)) void menu_key(int k)
 			}
 			break;
 		default:
-			if (k > 0 && k < 0x100)
-				for (int i = 0; i < file_count; i++)
-					if (tolower(FNAME(i)[0]) == k) { menu_sel = i; break; }
+			// a letter: to the first game from that letter on
+			if (k > 0 && k < 0x100) { char l[2] = { (char)k, 0 }; win_start(l); }
 			break;
 		}
-		if (menu_sel < menu_top) menu_top = menu_sel;
-		if (menu_sel >= menu_top + 13) menu_top = menu_sel - 12;
 	}
 	draw_menu();
 }
@@ -997,8 +1038,8 @@ static void pad_menu_poll(void)
 }
 
 // The Controls page listening for a pad button (either port): the first one
-// pressed, of B C A X Y Z Start Mode, becomes the selected SNES button's;
-// given up after 5 s
+// pressed, of B C A X Y Z Start Mode, becomes the selected SNES button's
+// (any key gives up: menu_key)
 static void capture_poll(void)
 {
 	static const uint8_t bit[8] = { 4, 5, 9, 8, 7, 6, 10, 11 };   // pad buttons 0..7 in r
@@ -1008,9 +1049,7 @@ static void capture_poll(void)
 	if (cap_state != 2) {
 		if (r) return;
 		cap_state = cap_state == 1 ? 2 : 0;
-		cap_t = millis();
 	}
-	else if (millis() - cap_t > 5000) cap_state = 0;
 	else {
 		if (!r) return;
 		for (int i = 0; i < 8; i++) if ((r >> bit[i]) & 1) { btn_src[menu_sel - CI_BTN0] = i; break; }
