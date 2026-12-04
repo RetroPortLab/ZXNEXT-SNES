@@ -220,7 +220,7 @@ host_soc #(
 	.tst_rdata    (tst_rdata),
 	.ak_cs(ak_cs), .ak_wr(ak_wr), .ak_rd(ak_rd), .ak_din(ak_din), .ak_dout(ak_dout), .ak_status(ak_status),
 	.cdda_wr(), .cdda_din(), .cdda_flush(),
-	.joy_raw      ({ext_r[4:0], joy_r, ext_l[4:0], joy_l}),
+	.joy_raw      ({ext_r[5], ext_l[5], ext_r[4:0], joy_r, ext_l[4:0], joy_l}),
 	.joy_mask     (kpad),
 	.video_cfg    (video_cfg),
 	.core_cfg     (core_cfg),

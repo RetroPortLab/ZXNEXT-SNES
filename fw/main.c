@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.19"
+#define VERSION "SNESNext 0.20"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -77,25 +77,20 @@ static int atoi_(const char *v) { int n = 0; while (*v >= '0' && *v <= '9') n = 
 
 static void cfg_save(void)
 {
-	// the line buffer lives in the shared scratch buffer (clear of the save
-	// RAM writer's first 256 bytes and the flash test's result lines)
+	// the whole file is made in the shared scratch buffer's second half
+	// (clear of the save RAM writer's first 256 bytes and the flash test's
+	// result lines) and written in one go
 	FIL f; UINT n; char *line = (char *)scratch + 2048;
-	const size_t LINE = PATH_LEN + 16;
 	if (f_open(&f, cfg_name(), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
-	snprintf_(line, LINE, "rom=%s\n", rom_path);           f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "mdpads=%u\n", mdpad);            f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "joyswap=%u\n", joyswap);        f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "region=%s\n", region == 1 ? "ntsc" : region == 2 ? "pal" : "auto"); f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "blend=%u\n", blend);            f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "scanlines=%u\n", scanlines);    f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "force256=%u\naspect=%s\n", force256, aspect43 ? "4:3" : "sharp"); f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "hdmi_audio=%u\n", hdmi_audio);  f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "hdmi_video=%s\n", hdmi720 ? "720p" : "480p"); f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "vga=%s\n", vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto"); f_write(&f, line, strlen(line), &n);
-	snprintf_(line, LINE, "autoload=%u\n", autoload);      f_write(&f, line, strlen(line), &n);
-	char *b = line; memcpy(b, "buttons=", 8); b += 8;
+	snprintf_(line, 1000, "rom=%s\nmdpads=%u\njoyswap=%u\nregion=%s\nblend=%u\nscanlines=%u\nforce256=%u\naspect=%s\n"
+	                      "hdmi_audio=%u\nhdmi_video=%s\nvga=%s\nautoload=%u\nbuttons=",
+	          rom_path, mdpad, joyswap, region == 1 ? "ntsc" : region == 2 ? "pal" : "auto", blend, scanlines, force256,
+	          aspect43 ? "4:3" : "sharp", hdmi_audio, hdmi720 ? "720p" : "480p",
+	          vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto", autoload);
+	char *b = line + strlen(line);
 	for (int i = 0; i < 8; i++) *b++ = '0' + btn_src[i];
-	*b++ = '\n'; *b = 0;                                       f_write(&f, line, strlen(line), &n);
+	*b++ = '\n';
+	f_write(&f, line, b - line, &n);
 	f_close(&f);
 }
 
@@ -685,6 +680,11 @@ enum { MI_LOAD, MI_RESET, MI_CTRL, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_S
 // the Controls page: pads, then the eight SNES buttons
 enum { CI_MDPAD, CI_SWAP, CI_BTN0, CI_DEFAULT = CI_BTN0 + 8, CI_BACK, CTRL_ITEMS };
 static int menu_mode, menu_sel, menu_top;
+// Controls page, Enter on a SNES button: the next pad button pressed becomes
+// its button.  1 waiting for every button up (the fire that chose the line),
+// 2 listening, 3 waiting for that button up again
+static uint8_t cap_state;
+static uint32_t cap_t;
 
 // a selected name too long for its line scrolls: a pause, along to its end,
 // a pause, back to the start
@@ -763,12 +763,14 @@ static void draw_menu(void)
 			int sel = i == menu_sel, l = 1 + i;
 			if (i == CI_MDPAD)        osd_item(l, IC_JOYSTICK, "Mega Drive pads", mdpad ? "on" : "off", sel, 1);
 			else if (i == CI_SWAP)    osd_item(l, IC_JOYSTICK, "Player 1", joyswap ? "left port" : "right port", sel, 1);
-			else if (i < CI_DEFAULT)  osd_item(l, IC_JOYSTICK, snes_btn_names[i - CI_BTN0], pad_btn_names[btn_src[i - CI_BTN0]], sel, 1);
+			else if (i < CI_DEFAULT)  osd_item(l, IC_JOYSTICK, snes_btn_names[i - CI_BTN0],
+			                                   sel && (cap_state == 1 || cap_state == 2) ? "press a button" : pad_btn_names[btn_src[i - CI_BTN0]], sel, 1);
 			else if (i == CI_DEFAULT) osd_item(l, IC_RESET, "Default buttons", 0, sel, 0);
 			else                      osd_item(l, IC_EXIT, "Back", 0, sel, 0);
 		}
 		osd_rule(1 + CI_SWAP); osd_rule(CI_DEFAULT);
-		draw_footer(menu_sel < CI_DEFAULT ? "\x1e \x1f change   Esc back" : "Enter select   Esc back", 0);
+		draw_footer(menu_sel >= CI_DEFAULT ? "Enter select   Esc back" :
+		            menu_sel >= CI_BTN0 ? "\x1e \x1f change  Enter: listen" : "\x1e \x1f change   Esc back", 0);
 	}
 	else {
 		draw_title("Choose a game");
@@ -806,7 +808,7 @@ static void menu_open(void)
 	draw_menu();
 }
 
-static void menu_close(void) { osd_show(0); pads_hold = 1; core_write(); }
+static void menu_close(void) { cap_state = 0; osd_show(0); pads_hold = 1; core_write(); }
 
 static void open_files(void)
 {
@@ -827,6 +829,7 @@ static void open_files(void)
 static __attribute__((noinline)) void menu_key(int k)
 {
 	scroll_t = 0;
+	if (cap_state) { cap_state = 0; draw_menu(); return; }   // listening for a pad button: any key cancels
 	if (menu_mode == M_MAIN) {
 		int d = k == MK_LEFT ? -1 : 1;
 		switch (k) {
@@ -865,6 +868,7 @@ static __attribute__((noinline)) void menu_key(int k)
 			else if (menu_sel == CI_SWAP)  { joyswap = !joyswap; core_write(); cfg_save(); }
 			else if (menu_sel < CI_DEFAULT) {
 				uint8_t *s = &btn_src[menu_sel - CI_BTN0];
+				if (k == MK_ENTER) { cap_state = 1; break; }   // listen for a pad button
 				*s = (*s + (d < 0 ? 7 : 1)) & 7;
 				pad_map_write(); cfg_save();
 			}
@@ -965,6 +969,30 @@ static void pad_menu_poll(void)
 	if (pads_hold && !osd_visible() && !r) { pads_hold = 0; core_write(); }
 }
 
+// The Controls page listening for a pad button (either port): the first one
+// pressed, of B C A X Y Z Start Mode, becomes the selected SNES button's;
+// given up after 5 s
+static void capture_poll(void)
+{
+	static const uint8_t bit[8] = { 4, 5, 9, 8, 7, 6, 10, 11 };   // pad buttons 0..7 in r
+	uint32_t raw = JOY_RAW;
+	// {mode, start, A, X, Y, Z, fire 2, fire 1}, directions left out
+	uint32_t r = ((raw | raw >> 11) & 0x7F0) | ((raw >> 11 | raw >> 12) & 0x800);
+	if (cap_state != 2) {
+		if (r) return;
+		cap_state = cap_state == 1 ? 2 : 0;
+		cap_t = millis();
+	}
+	else if (millis() - cap_t > 5000) cap_state = 0;
+	else {
+		if (!r) return;
+		for (int i = 0; i < 8; i++) if ((r >> bit[i]) & 1) { btn_src[menu_sel - CI_BTN0] = i; break; }
+		pad_map_write(); cfg_save();
+		cap_state = 3;
+	}
+	draw_menu();
+}
+
 int main(void)
 {
 	POST = 0x01;
@@ -1006,7 +1034,7 @@ int main(void)
 		if (input_take_menu_toggle()) { if (osd_visible()) menu_close(); else menu_open(); }
 		if (input_take_reset()) console_reset();
 		if (osd_visible()) {
-			joy_menu_poll();
+			if (cap_state) capture_poll(); else joy_menu_poll();
 			int k; while ((k = input_menu_key())) menu_key(k);
 			static uint32_t scroll_next;
 			if (scroll_on && osd_visible() && (int32_t)(millis() - scroll_next) >= 0) {

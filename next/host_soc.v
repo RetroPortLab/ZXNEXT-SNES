@@ -89,7 +89,7 @@ module host_soc #(
 	output reg        cdda_flush = 0,
 
 	// joystick buttons remapped to keys by the firmware: raw state in, mask out
-	input      [21:0] joy_raw,        // [21:11] right port, [10:0] left port (Minimig _joy bit order, 1 = pressed)
+	input      [23:0] joy_raw,        // [21:11] right port, [10:0] left port (Minimig _joy bit order, 1 = pressed); [23:22] the pads' Mode buttons, right and left (0.20)
 	output reg [21:0] joy_mask = 0,   // 1 = hide this input from the Amiga
 
 	// video options: [1:0] scanlines (0 off, 1 25 %, 2 50 %, 3 75 %), [2] HDMI fit
@@ -471,7 +471,7 @@ always @(posedge clk) begin
 				6'h14: begin mem_rdata_io <= {16'd0, ak_dout}; ak_rd <= 1; end   // the byte, then pop
 				6'h15: mem_rdata_io <= {25'd0, ak_status};
 				6'h18: begin mem_rdata_io <= bout; bout_v <= 0; end
-				6'h1A: mem_rdata_io <= {10'd0, joy_raw};
+				6'h1A: mem_rdata_io <= {8'd0, joy_raw};
 				6'h1F: mem_rdata_io <= {31'd0, |bcrc};          // 1 = the last burst failed its CRC
 				6'h1C: mem_rdata_io <= core_cfg;
 				6'h2A: mem_rdata_io <= msu_r0;
