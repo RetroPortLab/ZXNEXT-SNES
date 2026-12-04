@@ -135,19 +135,14 @@ end
 // every second field has one SNES line 4 master clocks short (1360), 5.03
 // clocks at 480p, 13.84 at 720p.  The frame's length in output clocks is
 // worked out from its master clocks (with the fraction carried on) and the
-// difference (adj) goes:
-//   480p: into one line in the vertical blanking, ADJ_LINE (after the
-//     picture, before the sync); every other line stays exactly 858.
-//   720p: one clock on each of |adj| picture lines, 100, 102, ... (0.15).
-//     The HDMI transmitter places its data islands in a blanking line by
-//     counting the learned line length from the last picture line, so a
-//     short blanking line moves every island after it later by as much;
-//     720p's 8 islands a line leave 11 clocks before the next picture
-//     line's preamble, and 14 ran over it (0.12 to 0.14: no signal at 720p
-//     on a KOORUI while a game ran).  Picture lines re-anchor it each line;
-//     one clock off still leaves 10, and the lines are never two in a row,
-//     so the transmitter never learns 1572.  (480p's 5 clocks fit in its
-//     gap of 11.)
+// difference (adj) goes into one line in the vertical blanking, ADJ_LINE
+// (after the picture, before the sync); every other line stays exactly
+// 858 / 1573.  The HDMI transmitter re-anchors its line count on each
+// hsync, so that line moves none of its data islands (0.16; until then a
+// 14-clock-short line at 720p pushed them into the next picture line's
+// preamble: no signal on a KOORUI while a game ran in 0.12 to 0.14.  0.15
+// spread it over picture lines instead, which the monitor showed as a
+// band of jittering lines).
 reg        m720 = 0;
 reg  [1:0] m720_s = 0;
 wire [10:0] H_ACT = m720 ? 11'd1280 : 11'd720;
@@ -171,7 +166,6 @@ reg  [2:0] sync_s = 0;
 reg [10:0] m_out = 0;
 reg [10:0] h_len = 11'd858;           // this line
 reg signed [7:0] adj = 0;             // clocks added to the frame (see above)
-wire  [7:0] adj_abs = adj[7] ? -adj : adj;
 
 // per field: the last frame's master clocks and lines
 reg [19:0] tf [0:1];
@@ -237,12 +231,7 @@ always @(posedge clk_vid) begin
 		nl = (v >= v_tot - 1'd1) ? 10'd0 : v + 1'd1;
 		h <= 0;
 		v <= nl;
-		if (!m720)
-			h_len <= (nl == ADJ_LINE) ? H_TOT + {{3{adj[7]}}, adj} : H_TOT;
-		else if (nl >= 10'd100 && !nl[0] && ((nl - 10'd100) >> 1) < {2'd0, adj_abs})
-			h_len <= adj[7] ? H_TOT - 1'd1 : H_TOT + 1'd1;
-		else
-			h_len <= H_TOT;
+		h_len <= (nl == ADJ_LINE) ? H_TOT + {{3{adj[7]}}, adj} : H_TOT;
 	end
 	else h <= h + 1'd1;
 	if (h == h_len - 1'd1) m_out <= m_out + 1'd1;

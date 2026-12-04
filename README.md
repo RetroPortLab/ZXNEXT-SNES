@@ -2,7 +2,13 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.15.
+version 0.16.
+
+**New in 0.16:** no more band of jittering lines near the top at 720p in NTSC
+games (0.15's fix put a clock-short line among the picture lines). Every
+720p picture line is 1573 clocks again; the SNES's short line goes into one
+blanking line, and the HDMI transmitter now re-anchors each blanking line
+on its hsync so that line moves none of its data packets.
 
 **New in 0.15:** 720p over HDMI works again while a game runs (0.12 to 0.14
 gave no signal). The SNES's short line is now taken up by one clock on a

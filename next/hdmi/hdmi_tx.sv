@@ -39,7 +39,9 @@ module hdmi_tx
 // video_480p.v), so the video preamble can't be placed by the learned line
 // length.  The picture goes through a 12-clock delay instead, and the
 // preamble and guard band come from the undelayed DE: exact for any line.
-// (Blanking lines all have one length, so data islands stay put.)
+// (Data islands are placed by cx; in blanking lines cx is re-anchored on
+// the hsync's leading edge, so a blanking line of another length moves
+// nothing after it: SNESNext 0.16.)
 localparam LA = 12;
 logic [26:0] dl [0:LA-1];
 always_ff @(posedge clk) begin
@@ -60,9 +62,21 @@ logic [10:0] cx = 0, since_rise = 0, line_len = 11'd908, act_w = 11'd754, de_cnt
 logic [9:0]  cy = 0, act_h = 10'd574, frame_h = 10'd625, act_lines = 0;
 logic        de_d = 0, cur_has_de = 0, prev_has_de = 0, lens_valid = 0;
 logic [10:0] last_rise = 0;
+// hsync re-anchor (SNESNext 0.16): on picture lines, where the hsync's leading
+// edge falls in cx (hs_cx); on a blanking line, the edge says where that
+// line really ends, and cx ends it there (not at once: at 720p the hsync
+// is inside a data island, which must run on unbroken).  Until 0.15 cx ran
+// on in blanking lines by line_len alone, so one blanking line of another
+// length moved every data island after it until the next picture line
+// (SNESNext's short line at 720p pushed them 14 clocks into the next
+// picture line's video preamble and guard band).
+logic        hs_q = 0, hs_lead = 0, hs_seek = 0, hs_known = 0;
+logic [10:0] hs_cx = 0;
+logic        ovr = 0;                 // this line ends at ovr_end, not line_len - 1
+logic [10:0] ovr_end = 0;
 
 wire de_rise  = de & ~de_d;
-wire line_end = (cx == line_len - 1'd1);
+wire line_end = ovr ? (cx == ovr_end) : (cx == line_len - 1'd1);
 
 always_ff @(posedge clk) begin
 	de_d <= de;
@@ -72,6 +86,23 @@ always_ff @(posedge clk) begin
 	if (de_rise) cx <= 11'd1;
 	else if (line_end) cx <= 0;
 	else cx <= cx + 1'd1;
+
+	// hsync re-anchor
+	hs_q <= hs;
+	if (~de & de_d) hs_seek <= 1;
+	if (line_end || de_rise) ovr <= 0;
+	if (hs != hs_q) begin
+		if (hs_seek && cur_has_de) begin
+			// the first hsync change after a picture line's DE: its leading edge
+			hs_lead <= hs; hs_cx <= cx; hs_known <= 1; hs_seek <= 0;
+		end
+		else if (hs_known && !cur_has_de && hs == hs_lead && !de_rise && cx != hs_cx &&
+		         cx + 11'd64 > hs_cx && hs_cx + 11'd64 > cx) begin
+			// a blanking line off by less than 64: it ends line_len - 1 - hs_cx
+			// clocks from now, where cx would have been line_len - 1
+			ovr <= 1; ovr_end <= cx + line_len - 11'd1 - hs_cx;
+		end
+	end
 
 	if (de) de_cnt <= de_cnt + 1'd1;
 	if (~de & de_d) begin
