@@ -92,7 +92,11 @@ receivers such as the 8BitDo M30 2.4G work as plugged in; and the Next's cores s
 ## Installing
 
 1. Copy `sdcard/machines/snes` (`core3.bit`, `core.cfg`, `core.nxi`) to
-   `/machines/snes` on the Next's SD card.
+   `/machines/snes` on the Next's SD card, and `sdcard/snes` to `/snes`.
+   **The `/snes` folder must exist:** the core keeps its settings there
+   (`snesnext.cfg`) and does not make the folder itself (from 0.19). Without
+   it nothing set in the menu is kept, and the core starts at its defaults
+   (480p, region Auto) every time.
 2. Put your games in `/snes` (subfolders are fine). `/snes` can be on either
    of the Next's SD cards.
 3. On the Next's cores screen choose **Super Nintendo** and flash it.
