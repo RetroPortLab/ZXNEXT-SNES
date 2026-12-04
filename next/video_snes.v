@@ -154,7 +154,11 @@ localparam X0_480 = 11'd8;            // 480p: 704 pixels from x = 8
 
 reg [10:0] h = 0;
 reg  [9:0] v = 0;
-reg  [9:0] v_tot = 10'd524;
+reg  [9:0] n_cur = 10'd262;           // SNES lines in the coming frame
+// (v_tot follows the mode at once: with no game running there is no lock to
+// set it, and a 480p count at 720p never reaches the picture's end or the
+// vsync: 0.12's first build showed no picture in 720p before a game ran)
+wire [9:0] v_tot = m720 ? n_cur + {n_cur[8:0], 1'b0} : {n_cur[8:0], 1'b0};
 reg  [2:0] sync_s = 0;
 reg [10:0] m_out = 0;
 reg [10:0] h_len = 11'd858;           // this line
@@ -250,11 +254,9 @@ always @(posedge clk_vid) begin
 			reg [10:0] lr;
 			f = tvalid[fc_s] ? tf[fc_s] : f_in_s;
 			n = tvalid[fc_s] ? tn[fc_s] : n_in_s;
-			if (n > 10'd250 && n < 10'd330)
-				vt = m720 ? n + {n, 1'b0} : {n[8:0], 1'b0};
-			else
-				vt = m720 ? 10'd786 : 10'd524;        // no sensible frame
-			v_tot <= vt;
+			if (!(n > 10'd250 && n < 10'd330)) n = 10'd262;   // no sensible frame
+			vt = m720 ? n + {n[8:0], 1'b0} : {n[8:0], 1'b0};
+			n_cur <= n;
 			lr = {1'b0, vt} - {1'b0, k} + (m720 ? {1'b0, top} + {top, 1'b0} : {top, 1'b0}) - 11'd2;
 			v  <= (lr >= {1'b0, vt}) ? lr[9:0] - vt : lr[9:0];
 			dv_num  <= {8'd0, f} * NUM + carry;
