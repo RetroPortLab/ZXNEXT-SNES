@@ -980,8 +980,13 @@ always @(posedge clk_sys) begin
 	if (!rst_n) begin m_need <= 0; m_out_l <= 0; m_out_r <= 0; end
 end
 
-// mixed into the console's sound, at the MSU-1's volume, clipped
+// mixed into the console's sound, at the MSU-1's volume, clipped.  The
+// console's samples are first taken into clk_sys registers with nothing in
+// the way (au_l / au_r, as until 0.16), and mixed a clock later: 0.18 to
+// 0.20 had the adder and the clipping in the crossing from clk_snes itself,
+// and ordinary games had noise in their sound at times.
 reg  signed [23:0] mv_l = 0, mv_r = 0;
+reg  [15:0] au_l = 0, au_r = 0;
 reg  [15:0] al = 0, ar = 0;
 function [15:0] sat(input signed [16:0] v);
 	sat = (v[16] != v[15]) ? {v[16], {15{~v[16]}}} : v[15:0];
@@ -989,8 +994,10 @@ endfunction
 always @(posedge clk_sys) begin
 	mv_l <= m_out_l * $signed({1'b0, msu_vol});
 	mv_r <= m_out_r * $signed({1'b0, msu_vol});
-	al <= sat($signed({AUDIO_L[15], AUDIO_L}) + $signed({mv_l[23], mv_l[23:8]}));
-	ar <= sat($signed({AUDIO_R[15], AUDIO_R}) + $signed({mv_r[23], mv_r[23:8]}));
+	au_l <= AUDIO_L;
+	au_r <= AUDIO_R;
+	al <= sat($signed({au_l[15], au_l}) + $signed({mv_l[23], mv_l[23:8]}));
+	ar <= sat($signed({au_r[15], au_r}) + $signed({mv_r[23], mv_r[23:8]}));
 end
 assign pcm_l = al;
 assign pcm_r = ar;

@@ -2,7 +2,11 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.20.
+version 0.21.
+
+**New in 0.21:** ordinary games' sound: 0.18 to 0.20 could have noise in it at
+times (the MSU-1 mixer sat where the sound crosses between the core's two
+clocks); it is taken across first and mixed after, as before 0.18.
 
 **New in 0.20:** on the Controls page, Enter (or fire) on a SNES button's line
 listens for a pad button: press the one you want for it (either port; any key,
