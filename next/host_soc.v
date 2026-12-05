@@ -351,17 +351,22 @@ always @(posedge clk) begin
 	if (spi_busy) begin
 		if (spi_cnt == spi_div) begin
 			spi_cnt <= 0;
-			if (!sd_sclk) begin
-				sd_sclk <= 1;
+			if (!sd_sclk) sd_sclk <= 1;
+			else begin
+				// The card's bit is taken at the end of its clock period, as the
+				// clock is driven low again (0.25).  Until 0.24 it was taken as
+				// the clock went high, half a period after the card was told to
+				// put it out: 23 ns at the MSU-1 stream's 21 MHz, which a card's
+				// 14 ns plus the board's own delays can miss.  Then every block
+				// failed its CRC, the stream fell back to 10.7 MHz, and that is
+				// too slow for a video in the .msu.
+				sd_sclk <= 0;
 				spi_sr  <= {spi_sr[6:0], sd_miso};
 				if (bpend) bcrc <= {bcrc[14:0], 1'b0} ^ ((bcrc[15] ^ sd_miso) ? 16'h1021 : 16'h0000);
-			end
-			else begin
-				sd_sclk <= 0;
 				if (spi_bits == 4'd7) spi_busy <= 0;
 				else begin
 					spi_bits <= spi_bits + 4'd1;
-					sd_mosi  <= spi_sr[7];
+					sd_mosi  <= spi_sr[6];
 				end
 			end
 		end

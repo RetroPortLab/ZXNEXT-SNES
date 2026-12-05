@@ -132,11 +132,24 @@ always @(posedge clk_snes) begin
 	if (core.pm_s != pm_q) $display("[pad] map %06X", core.pm_s);
 	if (core.p1 != p1_q) $display("[pad] p1 %03X (joy_r %02X pads_off %0d)", core.p1, core.jr_s, core.pads_off);
 end
+`ifdef MSUREF
+reg [7:0] msuref [0:6291455];
+initial $readmemh("msuref.hex", msuref);
+`endif
+// the game's writes to the MSU-1
+integer mwr = 0;
+always @(posedge clk_snes) if (core.msu.sel && core.SYSCLKF_CE && !core.CPUWR_N && mwr < 300) begin
+	mwr <= mwr + 1; $display("[msu] write $200%0d = %02X  (dp %0d, busy %0d)", core.CA[2:0], core.DO, core.msu_dp, core.msu.data_busy);
+end
 // every byte the data port gives the console, against msutest.msu's pattern
 integer mbad = 0, mgood = 0, mdiff = 0; reg [31:0] mdp_q = 0;
 always @(posedge clk_snes) if (core.msu.sel && core.SYSCLKF_CE && !core.CPURD_N && core.CA[2:0] == 3'd1 && !core.msu.data_busy) begin : dchk
 	reg [7:0] want;
+`ifdef MSUREF
+	want = core.msu_dp < 6291456 ? msuref[core.msu_dp[22:0]] : core.msu_q;
+`else
 	want = (core.msu_dp * 7 + (core.msu_dp >> 8)) & 8'hFF;
+`endif
 	if (core.msu_q !== want) begin mbad = mbad + 1; if (((core.msu_q - want) & 8'hFF) != mdiff || core.msu_dp != mdp_q + 1) $display("[msu] WRONG from %0d (ring %0d): %0d off", core.msu_dp, core.msu_dp[14:0], (core.msu_q - want) & 8'hFF); mdiff = (core.msu_q - want) & 8'hFF; mdp_q = core.msu_dp; end
 	else begin if (mdiff != 0) $display("[msu] right again from %0d", core.msu_dp); mdiff = 0; mgood = mgood + 1; end
 end
@@ -194,4 +207,14 @@ video_snes video
 	.tmds_p(), .tmds_n(),
 	.dbg_snes_lines(dbg_snes_lines), .dbg_frame_clks(dbg_frame_clks), .dbg_lock_v(dbg_lock_v), .dbg_out_lines(dbg_out_lines)
 );
+// MSU-1 stream: blocks received at each SPI divider, and how many failed their CRC
+reg sb_q = 0; integer sb_fast = 0, sb_slow = 0, sb_bad = 0;
+always @(posedge clk_sys) begin
+	sb_q <= core.soc.str_on;
+	if (sb_q && !core.soc.str_on) begin
+		if (core.soc.spi_div == 0) sb_fast = sb_fast + 1; else sb_slow = sb_slow + 1;
+		if (|core.soc.bcrc) sb_bad = sb_bad + 1;
+		if ((sb_fast + sb_slow) % 500 == 1) $display("[msu] stream blocks: %0d at 21 MHz, %0d slower, %0d bad CRC", sb_fast, sb_slow, sb_bad);
+	end
+end
 endmodule

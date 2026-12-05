@@ -95,20 +95,20 @@ static int wait_token(void)
 // block goes straight into the SRAM by hardware (host_soc.v's stream), to
 // the data ring or ([27]) the audio ring at position [14:0].  The burst is
 // clocked at twice the usual rate (21 MHz) until a block arrives damaged.
-static uint8_t stream_slow;
+uint8_t sd_stream_slow;        // (shown in the menu)
 static int rx_block(uint8_t *buf)
 {
 	uint32_t b = (uint32_t)buf;
 	if (b >= 0xF0000000u) {
 		uint32_t ctl = ((uint32_t)card << 1);
 		REG(0x2D) = (1u << 24) | ((b & 0x08000000u) ? 0x3D8000u : 0x3D0000u) | (b & 0x7FFE);
-		if (!stream_slow) SPI_CTRL = ctl;                  // divider 0, CS still low
+		if (!sd_stream_slow) SPI_CTRL = ctl;                  // divider 0, CS still low
 		SPI_BURST = 514;
 		while (REG(0x2D) & 1) ;
 		REG(0x2D) = 0;
 		SPI_CTRL = (spi_ctrl_div << 8) | ctl;
 		if (!(SPI_CRC & 1)) return 1;
-		stream_slow = 1;
+		sd_stream_slow = 1;
 		return 0;
 	}
 	SPI_BURST = 514;

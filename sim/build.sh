@@ -45,7 +45,7 @@ NEXT="$ROOT/next/snesnext_core.v $ROOT/next/video_snes.v $ROOT/next/next_io.v $R
       $ROOT/next/hdmi/audio_sample_packet.sv $ROOT/next/hdmi/audio_info_frame.sv \
       $ROOT/next/hdmi/auxiliary_video_information_info_frame.sv $ROOT/next/hdmi/source_product_description_info_frame.sv \
       $ROOT/next/hdmi/tmds_channel.sv $ROOT/next/hdmi/hdmi_tx.sv"
-$VERILATOR --cc --exe --build -j 8 -O3 --top-module tb -Mdir $BD/obj -DSIM $FLDEF -DFW_BANKED \
+$VERILATOR --cc --exe --build -j 8 -O3 --top-module tb -Mdir $BD/obj -DSIM $FLDEF $VDEF -DFW_BANKED \
   -Wno-fatal -Wno-lint -Wno-style -Wno-WIDTH -Wno-MULTIDRIVEN -Wno-UNOPTFLAT -Wno-TIMESCALEMOD \
   -Wno-INITIALDLY -Wno-BLKANDNBLK -Wno-CASEINCOMPLETE -Wno-SYMRSVDWORD -Wno-PINMISSING -Wno-IMPLICIT \
   --no-timing --no-assert --x-assign unique --x-initial unique \

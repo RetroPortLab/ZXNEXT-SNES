@@ -20,7 +20,7 @@ static int pcm_max = 0;
 struct SdCard {
 	int which = 0;                 // 0: SD0 (sd_cs_n), 1: SD1 (sd_cs1_n)
 	FILE *img = nullptr;
-	bool cs_prev = true, sclk_prev = false;
+	bool cs_prev = true, sclk_prev = false, pend = true;
 	uint8_t rx = 0; int rx_bits = 0;
 	uint8_t tx = 0xFF; int tx_bits = 0;
 	std::vector<uint8_t> out;        // bytes queued to send
@@ -110,7 +110,8 @@ struct SdCard {
 		if (sclk_prev && !sclk) {                       // falling: next MISO bit
 			if (++tx_bits == 8) load_tx();
 		}
-		top->sd_miso = (tx >> (7 - tx_bits)) & 1;
+		// SD_DELAY: the card's bit arrives a clk_sys period (23 ns) late, as a slow card on a real board
+		{ static bool dly = getenv("SD_DELAY") != 0; bool m = (tx >> (7 - tx_bits)) & 1; if (dly) { top->sd_miso = pend; pend = m; } else top->sd_miso = m; }
 		cs_prev = cs; sclk_prev = sclk;
 	}
 } sd, sd1;

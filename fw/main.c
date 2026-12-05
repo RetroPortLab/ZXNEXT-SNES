@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.24"
+#define VERSION "SNESNext 0.25"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -216,30 +216,43 @@ static const char *alt_path(const char *base, const char *suffix)
 static uint8_t sav_named;         // the game has a .srm (next to rom_path)
 static uint32_t sav_size;
 
+// up to size bytes of a file into the SRAM at base, through the scratch
+// buffer: how many went
+static uint32_t file_sram(FIL *f, uint32_t base, uint32_t size)
+{
+	uint32_t a = 0; UINT n;
+	while (a < size) {
+		UINT want = size - a > sizeof(scratch) ? sizeof(scratch) : size - a;
+		if (f_read(f, scratch, want, &n) != FR_OK || !n) break;
+		for (UINT i = 0; i + 1 < n; i += 2) tst_wr(base + a + i, scratch[i] | (scratch[i + 1] << 8));
+		a += n;
+	}
+	return a;
+}
+
 static __attribute__((noinline)) void sav_load(const char *rom)
 {
-	FIL f; UINT n;
+	FIL f;
 	sav_named = rom != 0;
 	uint32_t a = 0;
 	if (rom && f_open(&f, alt_path(rom, ".srm"), FA_READ) == FR_OK) {
-		while (a < sav_size) {
-			UINT want = sav_size - a > sizeof(scratch) ? sizeof(scratch) : sav_size - a;
-			if (f_read(&f, scratch, want, &n) != FR_OK || !n) break;
-			for (UINT i = 0; i + 1 < n; i += 2) tst_wr(BSRAM_ADDR + a + i, scratch[i] | (scratch[i + 1] << 8));
-			a += n;
-		}
+		a = file_sram(&f, BSRAM_ADDR, sav_size);
 		f_close(&f);
 	}
 	for (; a < sav_size; a += 2) tst_wr(BSRAM_ADDR + a, 0xFFFF);
 	(void)SAVE_DIRTY;
 }
 
+static void msu_audio(int max);
 static void sav_save(void)
 {
 	FIL f; UINT n;
 	if (!sav_size || !sav_named) return;
 	if (f_open(&f, alt_path(rom_path, ".srm"), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
 	for (uint32_t a = 0; a < sav_size; a += 256) {
+		// (0.25: an MSU-1 track goes on being fed while the save is written;
+		// its ring is 0.19 s of sound, and a card can take longer over this)
+		msu_audio(32768);
 		for (int i = 0; i < 256; i += 2) { uint16_t w = tst_rd(BSRAM_ADDR + a + i); scratch[i] = w; scratch[i + 1] = w >> 8; }
 		f_write(&f, scratch, 256, &n);
 	}
@@ -274,9 +287,11 @@ static void sav_poll(void)
 #define MSU_RING  0x8000u
 #define MSU_DIRECT 0xF0000000u // f_read "buffer": whole sectors straight into a ring (sd.c); | 1 << 27 the audio ring
 
+extern uint8_t sd_stream_slow;   // sd.c: a streamed block arrived damaged at 21 MHz, so 10.7 MHz since
 static FIL msu_fd, msu_fa;
 static uint8_t msu_on, msu_aopen, msu_aend;
 static uint32_t msu_ev, msu_dto, msu_aw, msu_loop;
+static uint16_t msu_late;         // times the data port got ahead of the card (shown in the menu)
 
 // up to max bytes of a file into a ring (0 data, 1 audio) at byte position pos
 // (even).  Whole sectors go straight from the card into the SRAM by hardware
@@ -312,7 +327,7 @@ static void msu_start(void)
 {
 	msu_stop();
 	if (sav_size > 0x10000 || f_open(&msu_fd, alt_path(rom_path, ".msu"), FA_READ) != FR_OK) return;
-	msu_on = 1; msu_ev = MSU_EV; msu_dto = 0;
+	msu_on = 1; msu_ev = MSU_EV; msu_dto = 0; msu_late = 0; sd_stream_slow = 0;
 	MSU_CMD = 1;
 }
 
@@ -324,7 +339,7 @@ static void msu_data(int max)
 {
 	while (max > 0) {
 		uint32_t dp = MSU_DP;
-		if ((int32_t)(msu_dto - dp) < 0) { msu_dto = dp & ~511u; f_lseek(&msu_fd, msu_dto); }
+		if ((int32_t)(msu_dto - dp) < 0) { msu_dto = dp & ~511u; f_lseek(&msu_fd, msu_dto); msu_late++; }
 		// (never less than a sector: a few odd bytes through the scratch
 		// buffer would leave the file inside a sector, at an odd position)
 		int room = (int)(MSU_RING - 512) - (int)(msu_dto - dp);
@@ -388,8 +403,10 @@ static void msu_poll(void)
 	}
 	if ((ch & (1u << 29)) && (ev & (1u << 24)) && msu_aopen && msu_aend && ((msu_aw - MSU_AP) & 0x1FFF) == 0)
 		msu_rewind();                      // played to the end, and played again: from the start
+	// (the sound first, and all it has room for: a video that the card can't
+	// keep up with must not starve it as well)
+	msu_audio(32768);
 	msu_data(16384);
-	msu_audio(4096);
 }
 
 // ------------------------------------------------------------ cartridge header
@@ -518,10 +535,10 @@ static int dsp_load_file(const char *name)
 	printf_("dsp: %s, %u bytes\n", p, (unsigned)a);
 	return a == 8192;
 }
+static const char *const dsp_names[6] = { "", "dsp1", "dsp1b", "dsp2", "dsp3", "dsp4" };
 static int dsp_load(uint8_t chip)
 {
-	static const char *const names[6] = { "", "dsp1", "dsp1b", "dsp2", "dsp3", "dsp4" };
-	if (dsp_load_file(names[chip])) return 1;
+	if (dsp_load_file(dsp_names[chip])) return 1;
 	if (chip == 1) return dsp_load_file("dsp1b");
 	if (chip == 2) return dsp_load_file("dsp1");
 	return 0;
@@ -557,7 +574,7 @@ static void flash_progress(const char *msg) { draw_footer(msg, 0); osd_update();
 
 static int load_rom(const char *path)
 {
-	FIL f; UINT n;
+	FIL f;
 	status_msg[0] = 0;
 	if (rom_loaded) sav_save();
 	msu_stop();
@@ -577,9 +594,8 @@ static int load_rom(const char *path)
 	core_write();
 
 	if (chip && !dsp_load(chip)) {
-		static const char *const need[6] = { "", "dsp1.rom", "dsp1b.rom", "dsp2.rom", "dsp3.rom", "dsp4.rom" };
 		f_close(&f);
-		snprintf_(status_msg, sizeof(status_msg), "Put %s in /snes", need[chip]);
+		snprintf_(status_msg, sizeof(status_msg), "Put %s.rom in /snes", dsp_names[chip]);
 		return 0;
 	}
 
@@ -592,13 +608,7 @@ static int load_rom(const char *path)
 	if (size > ROM_MAX) { if (size == ROM_MAX + ROM_FLASH) tail = ROM_FLASH; size = ROM_MAX; }
 #endif
 	f_lseek(&f, skip);
-	uint32_t a = 0;
-	while (a < size) {
-		UINT want = size - a > sizeof(scratch) ? sizeof(scratch) : size - a;
-		if (f_read(&f, scratch, want, &n) != FR_OK || !n) break;
-		for (UINT i = 0; i + 1 < n; i += 2) tst_wr(a + i, scratch[i] | (scratch[i + 1] << 8));
-		a += n;
-	}
+	uint32_t a = file_sram(&f, 0, size);
 	if (a == size && tail && !flash_rom_tail(&f, tail, &why, flash_progress)) { f_close(&f); strlcpy_(status_msg, why, sizeof(status_msg)); return 0; }
 	f_close(&f);
 	if (a < size) { strlcpy_(status_msg, "Read error", sizeof(status_msg)); return 0; }
@@ -861,6 +871,8 @@ static void menu_open(void)
 	input_release_all();
 	menu_mode = M_MAIN; menu_sel = 0;
 	status_msg[0] = 0;
+	// MSU-1 running: how the card is doing, for reports (a video wants 1.2 MB/s)
+	if (msu_on) snprintf_(status_msg, sizeof(status_msg), "MSU-1: card %s, late %u", sd_stream_slow ? "slow" : "fast", msu_late);
 	osd_show(1);
 	core_write();
 	draw_menu();

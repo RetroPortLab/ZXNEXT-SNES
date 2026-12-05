@@ -2,7 +2,23 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.24.
+version 0.25.
+
+**New in 0.25:** the SD card is read with more timing margin, which is the
+likely cause of MSU-1 video showing as garbage (not yet confirmed on a real
+board). A video in a `.msu` (Zelda's intro: 990 KB a second, plus its
+sound) needs the card read at 21 MHz, twice the usual rate. The core took
+each bit from the card half a clock period after asking for it, 23 ns at
+that rate, and a card with the board's delays can be later than that. When
+it is, the first block fails its check, the core falls back to 10.7 MHz,
+and that is about 800 KB a second: too slow, so the picture is made of
+stale data. The bit is now taken a whole period after it was asked for, at
+every speed. MSU-1 sound is also fed before the video data, and goes on
+being fed while a game's save is written to the card (its buffer holds
+0.19 s of sound). With an MSU-1 game running, the menu's bottom line says
+how the card is doing: `MSU-1: card fast, late 0` is right; `slow` means a
+block failed at 21 MHz, and `late` counts the times a video got ahead of
+the card.
 
 **New in 0.24:** the game list shows every game in a folder, however many.
 Until 0.23 a folder showed only as many names as fitted in 3 KB (60 to 70
