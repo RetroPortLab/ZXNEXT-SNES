@@ -2,7 +2,12 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.27.
+version 0.28.
+
+**New in 0.28:** 0.27's change to the HDMI output is taken out again: with
+it a KOORUI monitor showed no picture at all. The HDMI output is 0.26's
+once more, so going from 480p to 720p in the menu can still leave that
+monitor black (restart the core in 720p). 0.27's MSU-1 change stays.
 
 **New in 0.27:** MSU-1 video without the glitches, and 480p to 720p in the
 menu. With 0.25 the Zelda intro played but broke up in places: the core
@@ -177,7 +182,7 @@ S = X, Q = L, W = R, Space = Select, Enter = Start.
 
 ## Building (Windows)
 
-Double-click `build_all_<version>.bat` (for example `build_all_0.27.bat`; it finds Vivado, builds, and copies the core to
+Double-click `build_all_<version>.bat` (for example `build_all_0.28.bat`; it finds Vivado, builds, and copies the core to
 any Next SD card it sees), or in the Vivado Tcl Shell:
 
 ```
