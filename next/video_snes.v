@@ -490,16 +490,49 @@ hdmi_tx #(.VIDEO_RATE(74.25E6), .VIDEO_RATE_HZ(74250000), .AUDIO_RATE(48000), .V
 // the same clocks and 720p timing on this scheme, works on it.)  clk_x5 and
 // clk_vid come from the same PLL, in phase, so the words cross as related
 // clocks.
+//
+// 0.29, two changes for a KOORUI monitor that stays black when 720p is chosen
+// in the menu after 480p (720p from power-on works, and so does the bench):
+//
+// - a change between 480p and 720p takes the signal away for 2.3 s (all four
+//   pairs held still, the clock too).  The pixel clock otherwise goes from
+//   one rate to the other without a gap, and a monitor that has settled on
+//   480p may never look at the new mode.  (0.27 tried 0.4 s, which that
+//   monitor rode through.)
+//
+// - the word is taken into the shift register at a fixed place, three of
+//   the fast clocks after the pixel clock's edge.  It used to be wherever
+//   the count of five happened to stand after the two clock switches had
+//   changed over, which could be on the pixel clock's edge itself: allowed
+//   by the timing report, but with nothing to spare at 371 MHz.  ph_t turns
+//   over with every pixel; the fast clock sees it change one clock after the
+//   pixel clock's edge and sets the count from that.
+reg  [1:0] mq_s = 0;
+reg        mq_q = 0, mute = 0;
+reg [26:0] mute_c = 0;
+always @(posedge clk_sys) begin
+	mq_s <= {mq_s[0], mode720};
+	mq_q <= mq_s[1];
+	if (mq_q != mq_s[1]) begin mute <= 1; mute_c <= 0; end
+	else if (mute) begin mute_c <= mute_c + 1'd1; if (mute_c == 27'd100000000) mute <= 0; end   // 2.3 s at 42.9 MHz
+end
+reg ph_t = 0;
+always @(posedge clk_vid) ph_t <= ~ph_t;
 `ifndef SIM
+(* ASYNC_REG = "TRUE" *) reg [1:0] mute_x = 0;
+always @(posedge clk_x5) mute_x <= {mute_x[0], mute};
+reg       ph_a = 0, ph_b = 0;
 reg [2:0] mod5 = 0;
 reg [9:0] sh_r = 0, sh_g = 0, sh_b = 0, sh_c = 0;
 always @(posedge clk_x5) begin
+	ph_a <= ph_t;
+	ph_b <= ph_a;
 	if (mod5[2]) begin
 		mod5 <= 0;
-		sh_r <= tmds2;
-		sh_g <= tmds1;
-		sh_b <= tmds0;
-		sh_c <= 10'b0000011111;
+		sh_r <= mute_x[1] ? 10'd0 : tmds2;
+		sh_g <= mute_x[1] ? 10'd0 : tmds1;
+		sh_b <= mute_x[1] ? 10'd0 : tmds0;
+		sh_c <= mute_x[1] ? 10'd0 : 10'b0000011111;
 	end
 	else begin
 		mod5 <= mod5 + 1'd1;
@@ -508,6 +541,7 @@ always @(posedge clk_x5) begin
 		sh_b <= {2'b00, sh_b[9:2]};
 		sh_c <= {2'b00, sh_c[9:2]};
 	end
+	if (ph_a != ph_b) mod5 <= 3'd4;      // two clocks after the pixel clock's edge: the word is taken on the next
 end
 
 wire [1:0] bits [0:3];
