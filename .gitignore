@@ -8,3 +8,4 @@ vivado/build/
 *.log
 .Xil/
 rtl/chip/DSP/*.mif
+release/
