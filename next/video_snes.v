@@ -490,16 +490,34 @@ hdmi_tx #(.VIDEO_RATE(74.25E6), .VIDEO_RATE_HZ(74250000), .AUDIO_RATE(48000), .V
 // the same clocks and 720p timing on this scheme, works on it.)  clk_x5 and
 // clk_vid come from the same PLL, in phase, so the words cross as related
 // clocks.
+//
+// 0.27: a change between 480p and 720p takes the signal away for 0.4 s (all
+// four pairs held still, the clock too).  The pixel clock changes from one
+// rate to the other without a gap, and a KOORUI monitor that was showing
+// 480p then stayed black at 720p, with the sound playing: it had not seen
+// the picture go, so it never looked at the new one.  With the clock gone
+// for a moment it starts again as from a cable being plugged in.
+reg  [1:0] mq_s = 0;
+reg        mq_q = 0, mute = 0;
+reg [23:0] mute_c = 0;
+always @(posedge clk_sys) begin
+	mq_s <= {mq_s[0], mode720};
+	mq_q <= mq_s[1];
+	if (mq_q != mq_s[1]) begin mute <= 1; mute_c <= 0; end
+	else if (mute) begin mute_c <= mute_c + 1'd1; if (&mute_c) mute <= 0; end   // 2^24 / 42.9 MHz = 0.39 s
+end
 `ifndef SIM
+(* ASYNC_REG = "TRUE" *) reg [1:0] mute_x = 0;
+always @(posedge clk_x5) mute_x <= {mute_x[0], mute};
 reg [2:0] mod5 = 0;
 reg [9:0] sh_r = 0, sh_g = 0, sh_b = 0, sh_c = 0;
 always @(posedge clk_x5) begin
 	if (mod5[2]) begin
 		mod5 <= 0;
-		sh_r <= tmds2;
-		sh_g <= tmds1;
-		sh_b <= tmds0;
-		sh_c <= 10'b0000011111;
+		sh_r <= mute_x[1] ? 10'd0 : tmds2;
+		sh_g <= mute_x[1] ? 10'd0 : tmds1;
+		sh_b <= mute_x[1] ? 10'd0 : tmds0;
+		sh_c <= mute_x[1] ? 10'd0 : 10'b0000011111;
 	end
 	else begin
 		mod5 <= mod5 + 1'd1;

@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.26"
+#define VERSION "SNESNext 0.27"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -278,14 +278,16 @@ static void sav_poll(void)
 // player from the other.  Chunks go through the shared scratch buffer, so
 // nothing streams while the file list has it (the menu's game list).
 #define MSU_EV    REG(0x2A)   // R: [31] seek [30] track [29] play/stop (toggles) [25] repeat [24] playing [15:0] track
-#define MSU_CMD   REG(0x2A)   // W: [0] MSU-1 on [1] data ready [2] audio ready [3] track missing
+#define MSU_CMD   REG(0x2A)   // W: [0] MSU-1 on [1] data ready [2] audio ready [3] track missing [4] the big data ring
 #define MSU_DP    REG(0x2B)   // R: the data port's offset in the .msu
 #define MSU_AW    REG(0x2B)   // W: [12:0] samples written [16] the track ends there [17] start again at 0
 #define MSU_AP    REG(0x2C)   // R: [12:0] the sample played next
 #define MSU_DBUF  0x3D0000u
 #define MSU_ABUF  0x3D8000u
-#define MSU_RING  0x8000u
-#define MSU_DIRECT 0xF0000000u // f_read "buffer": whole sectors straight into a ring (sd.c); | 1 << 27 the audio ring
+#define MSU_DBIG  0x380000u    // 0.27: the data ring is the 256 KB here when the ROM leaves it free
+static uint32_t msu_ring;      // the data ring's size: 0x8000 or 0x40000
+#define MSU_BIG   (msu_ring > 0x8000u)
+#define MSU_DIRECT 0xF0000000u // f_read "buffer": whole sectors straight into a ring (sd.c); | 1 << 27 the audio ring, 1 << 26 the big data ring
 
 extern uint8_t sd_stream_slow;   // sd.c: a streamed block arrived damaged at 21 MHz, so 10.7 MHz since
 static FIL msu_fd, msu_fa;
@@ -302,18 +304,21 @@ static UINT msu_fill(FIL *f, uint32_t ring, uint32_t pos, UINT max)
 {
 	UINT n = 0, part = 512 - (f_tell(f) & 511);
 	uint32_t rem = f_size(f) - f_tell(f);
+	uint32_t base = ring ? MSU_ABUF : MSU_BIG ? MSU_DBIG : MSU_DBUF, mask = ring ? 0x7FFF : msu_ring - 1;
 	if (part == 512 && max >= 512 && rem >= 512) {
 		max &= ~511u;
 		if (max > rem) max = rem & ~511u;
-		f_read(f, (void *)(MSU_DIRECT | (ring << 27) | (pos & 0x7FFF)), max, &n);
+		f_read(f, (void *)(MSU_DIRECT | (ring << 27) | ((uint32_t)MSU_BIG << 26) | (pos & mask)), max, &n);
 		return n;
 	}
 	if (max > part) max = part;
 	f_read(f, scratch, max, &n);
 	for (UINT i = 0; i < n; i += 2)
-		tst_wr((ring ? MSU_ABUF : MSU_DBUF) + ((pos + i) & 0x7FFF), scratch[i] | (scratch[i + 1] << 8));
+		tst_wr(base + ((pos + i) & mask), scratch[i] | (scratch[i + 1] << 8));
 	return n;
 }
+
+static __attribute__((noinline)) void msu_set(uint32_t x) { MSU_CMD = x | (MSU_BIG ? 16 : 0); }
 
 static void msu_stop(void)
 {
@@ -323,12 +328,17 @@ static void msu_stop(void)
 	MSU_CMD = 0;
 }
 
-static void msu_start(void)
+// (rom: the ROM's size in the SRAM.  3.5 MB or less leaves 0x380000 up free,
+// and the data ring is then those 256 KB: a quarter of a second of a video,
+// so that a pause in the card's reading is not seen.  0.25 and 0.26 had 32 KB,
+// one frame's worth.)
+static void msu_start(uint32_t rom)
 {
 	msu_stop();
 	if (sav_size > 0x10000 || f_open(&msu_fd, alt_path(rom_path, ".msu"), FA_READ) != FR_OK) return;
 	msu_on = 1; msu_ev = MSU_EV; msu_dto = 0; msu_late = 0; sd_stream_slow = 0;
-	MSU_CMD = 1;
+	msu_ring = rom <= MSU_DBIG ? 0x40000 : 0x8000;
+	msu_set(1);
 }
 
 // the data ring: up to max bytes more, kept ahead of the port (whole words:
@@ -342,7 +352,7 @@ static void msu_data(int max)
 		if ((int32_t)(msu_dto - dp) < 0) { msu_dto = dp & ~511u; f_lseek(&msu_fd, msu_dto); msu_late++; }
 		// (never less than a sector: a few odd bytes through the scratch
 		// buffer would leave the file inside a sector, at an odd position)
-		int room = (int)(MSU_RING - 512) - (int)(msu_dto - dp);
+		int room = (int)(msu_ring - 512) - (int)(msu_dto - dp);
 		if (room < 512) return;
 		UINT n = msu_fill(&msu_fd, 0, msu_dto, room < max ? room : max);
 		if (!n) return;
@@ -384,8 +394,8 @@ static void msu_poll(void)
 	if (ch & (1u << 31)) {                 // seek: fill from there, then ready
 		msu_dto = MSU_DP & ~1u;
 		f_lseek(&msu_fd, msu_dto);
-		msu_data(MSU_RING);
-		MSU_CMD = 1 | 2;
+		msu_data(0x8000);              // (32 KB before the game is told it is there; the rest follows)
+		msu_set(1 | 2);
 	}
 	if (ch & (1u << 30)) {                 // track: open <game>-<n>.pcm ("MSU1", loop point, samples)
 		char sfx[12]; uint32_t hdr[2]; UINT n;
@@ -399,14 +409,14 @@ static void msu_poll(void)
 			}
 			else f_close(&msu_fa);
 		}
-		MSU_CMD = msu_aopen ? 1 | 4 : 1 | 4 | 8;
+		msu_set(msu_aopen ? 1 | 4 : 1 | 4 | 8);
 	}
 	if ((ch & (1u << 29)) && (ev & (1u << 24)) && msu_aopen && msu_aend && ((msu_aw - MSU_AP) & 0x1FFF) == 0)
 		msu_rewind();                      // played to the end, and played again: from the start
 	// (the sound first, and all it has room for: a video that the card can't
 	// keep up with must not starve it as well)
 	msu_audio(32768);
-	msu_data(16384);
+	msu_data(32768);
 }
 
 // ------------------------------------------------------------ cartridge header
@@ -641,7 +651,7 @@ static int load_rom(const char *path)
 	core_write();
 	delay_ms(2);
 	if (path != rom_path) strlcpy_(rom_path, path, sizeof(rom_path));   // (the save and MSU-1 files go by it)
-	msu_start();
+	msu_start(size);
 	cfg_shadow |= CC_RUN;
 	core_write();
 	rom_loaded = 1;

@@ -2,7 +2,18 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.26.
+version 0.27.
+
+**New in 0.27:** MSU-1 video without the glitches, and 480p to 720p in the
+menu. With 0.25 the Zelda intro played but broke up in places: the core
+kept only 32 KB of the `.msu` ahead of the game, one frame of video, so any
+pause in the card's reading showed. It now keeps 256 KB ahead (a quarter of
+a second), in the memory above the ROM, for any game of 3.5 MB or less.
+Going from 480p to 720p in the menu left a KOORUI monitor black with the
+sound still playing; the HDMI signal is now taken away for 0.4 s at a
+change of mode, so the monitor starts again on the new one (a guess at the
+cause, to be confirmed on the monitor). `build_all.bat` is now named for
+the version (`build_all_0.27.bat`) and is renamed with each one.
 
 **New in 0.26:** smoother sound. The console makes 32,000 samples a second
 and an MSU-1 track 44,100; HDMI wants 48,000, and until 0.25 it was simply
@@ -64,7 +75,7 @@ cancels). Left/right still steps through the pad buttons.
 list could fail with "Can't open the file" and then lose the SD card until
 the core was restarted (the control CPU ran out of stack). The settings file
 is no longer given a new `/snes` folder if the card has none: make the folder
-(build_all.bat does).
+(build_all_<version>.bat does).
 
 **New in 0.18:** MSU-1. Put a game's MSU-1 pack next to its ROM, named as the
 ROM: `Game.sfc`, `Game.msu` (the data file, needed even if it is empty) and
@@ -166,7 +177,7 @@ S = X, Q = L, W = R, Space = Select, Enter = Start.
 
 ## Building (Windows)
 
-Double-click `build_all.bat` (it finds Vivado, builds, and copies the core to
+Double-click `build_all_<version>.bat` (for example `build_all_0.27.bat`; it finds Vivado, builds, and copies the core to
 any Next SD card it sees), or in the Vivado Tcl Shell:
 
 ```

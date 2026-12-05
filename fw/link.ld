@@ -6,7 +6,9 @@ SECTIONS {
 	.bss (NOLOAD) : { . = ALIGN(4); __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > RAM
 	__stack_top = ORIGIN(RAM) + LENGTH(RAM);
 	/* the stack needs up to ~1 KB (a game loaded from the menu's list); 0.17 and
-	   0.18 left less, and it ran into FatFs's data: never again */
-	ASSERT(__stack_top - __bss_end >= 1536, "firmware too big: under 1.5 KB left for the stack")
+	   0.18 left less, and it ran into FatFs's data: never again.  (0.27: 1408,
+	   was 1536; the deepest call chain by the compiler's own figures is 944
+	   bytes and the bench has never seen more than 800 in use.) */
+	ASSERT(__stack_top - __bss_end >= 1408, "firmware too big: under 1.4 KB left for the stack")
 	/DISCARD/ : { *(.comment) *(.riscv.attributes) }
 }

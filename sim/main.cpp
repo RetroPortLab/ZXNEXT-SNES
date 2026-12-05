@@ -31,6 +31,9 @@ struct SdCard {
 	uint64_t reads = 0, writes = 0;
 	bool mb = false; uint32_t mb_lba = 0;           // CMD18 multi-block read in progress
 	void queue_block(uint32_t lba) {
+		// SD_PAUSE=period,bytes: every period-th block of a multi-block read keeps the host waiting bytes more (a card's pause)
+		{ static int per = -1, len = 0; if (per < 0) { const char *e = getenv("SD_PAUSE"); per = 0; if (e) sscanf(e, "%d,%d", &per, &len); }
+		  if (per && reads % per == per - 1) for (int i = 0; i < len; i++) queue(0xFF); }
 		queue(0xFF); queue(0xFE);
 		uint8_t b[512]; memset(b, 0, 512);
 		fseek(img, (long)lba * 512, SEEK_SET); if (fread(b, 1, 512, img) != 512) {}
@@ -185,8 +188,8 @@ struct HdmiCheck {
 		guard = 0; pre = 0;
 	}
 	void frame() {
-		if (frames < 14) printf("[hdmi] tx act_h %d frame_h %d line_len %d act_w %d\n", (int)((top->dbg_tx >> 32) & 0x3FF), (int)((top->dbg_tx >> 22) & 0x3FF), (int)((top->dbg_tx >> 11) & 0x7FF), (int)(top->dbg_tx & 0x7FF));
-		if (frames++ < 14) printf("[hdmi] frame: DE lines %d, video periods %d, with preamble+guard %d\n", lines_de, lines_video, lines_ok);
+		if (frames < 200) printf("[hdmi] tx act_h %d frame_h %d line_len %d act_w %d\n", (int)((top->dbg_tx >> 32) & 0x3FF), (int)((top->dbg_tx >> 22) & 0x3FF), (int)((top->dbg_tx >> 11) & 0x7FF), (int)(top->dbg_tx & 0x7FF));
+		if (frames++ < 200) printf("[hdmi] frame: DE lines %d, video periods %d, with preamble+guard %d\n", lines_de, lines_video, lines_ok);
 		lines_de = lines_video = lines_ok = 0;
 	}
 } hdmichk;

@@ -101,7 +101,7 @@ static int rx_block(uint8_t *buf)
 	uint32_t b = (uint32_t)buf;
 	if (b >= 0xF0000000u) {
 		uint32_t ctl = ((uint32_t)card << 1);
-		REG(0x2D) = (1u << 24) | ((b & 0x08000000u) ? 0x3D8000u : 0x3D0000u) | (b & 0x7FFE);
+		REG(0x2D) = (1u << 24) | ((b & 0x08000000u) ? 0x3D8000u | (b & 0x7FFE) : (b & 0x04000000u) ? 0x380000u | (b & 0x3FFFE) : 0x3D0000u | (b & 0x7FFE));
 		if (!sd_stream_slow) SPI_CTRL = ctl;                  // divider 0, CS still low
 		SPI_BURST = 514;
 		while (REG(0x2D) & 1) ;

@@ -31,6 +31,7 @@
 // SRAM (4 MB, byte addresses):
 //   0x000000  ROM (up to 3.75 MB)
 //   0x3C0000  the cartridge's RAM (save RAM up to 128 KB; the Super FX works in its 64 KB)
+//   0x380000  MSU-1 data ring of 256 KB (0.27), when the ROM is 3.5 MB or less
 //   0x3D0000  MSU-1 data ring (32 KB) and 0x3D8000 MSU-1 audio ring (32 KB),
 //             only when the save RAM is 64 KB or less (the firmware decides)
 //   0x3E0000  work RAM (128 KB)
@@ -873,7 +874,8 @@ always @(posedge clk_sys) begin
 				// the MSU-1: the data port's byte, then audio samples
 				else if (m_dneed) begin
 					who <= C_MSU; m_kind <= 0; m_fetch <= msu_fetch_t;
-					sram_a <= (MSU_DBUF >> 1) + msu_dp[14:1]; sel_hi <= msu_dp[0];
+					// (0.27, msu_cmd[4]: the data ring is the 256 KB at 0x380000)
+					sram_a <= msu_cmd[4] ? {4'b1110, msu_dp[17:1]} : (MSU_DBUF >> 1) + msu_dp[14:1]; sel_hi <= msu_dp[0];
 					sram_oe_n <= 0;
 					st <= S_RD1;
 				end

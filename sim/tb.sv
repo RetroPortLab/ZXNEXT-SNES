@@ -41,7 +41,15 @@ assign tmds1 = video.tmds1;
 assign tmds2 = video.tmds2;
 assign de_tx = video.h_de;
 assign rgb_tx = video.h_rgb;
-assign hdmi720 = video_cfg[14] & ~misc[1];
+// SW720: the HDMI mode is switched by the bench: 720p from 0.5 s, 480p from 0.8 s, 720p from 1.1 s
+`ifdef SW720
+integer swt = 0;
+always @(posedge clk_sys) swt <= swt + 1;
+wire m720_w = (swt > 21461538 && swt < 34338461) || swt > 47215384;
+`else
+wire m720_w = video_cfg[14] & ~misc[1];
+`endif
+assign hdmi720 = m720_w;
 assign dbg_tx = {video.tx.act_h, video.tx.frame_h, video.tx.line_len, video.tx.act_w};
 
 wire [20:0] sram_a;
@@ -157,7 +165,7 @@ end
 integer mw = 0, mr = 0, mt = 0; reg mf_q = 0;
 always @(posedge clk_sys) begin
 	mf_q <= core.msu_fetch_t;
-	if (core.st == 3 && core.who == 3 && core.sram_a[20:14] == 7'b1111010) mw <= mw + 2;
+	if (core.st == 3 && core.who == 3 && (core.sram_a[20:14] == 7'b1111010 || core.sram_a[20:17] == 4'b1110)) mw <= mw + 2;
 	if (core.msu_fetch_t != mf_q) mr <= mr + 1;
 	mt <= mt + 1;
 	if (mt == 2146154) begin
@@ -200,7 +208,7 @@ video_snes video
 	.clk_snes(clk_snes), .r_in(vr), .g_in(vg), .b_in(vb), .dotclk(vdot), .hde_in(vhde), .vde_in(vvde), .hs_in(vhs_t), .vs_in(vvs_t),
 	.field_in(vfield), .interlace_in(vilace), .v224_in(vv224), .hires_in(vhires & ~video_cfg[2]), .aspect43(video_cfg[3]), .rgb15k(misc[1]),
 	.clk_sys(clk_sys), .pcm_l(pcm_l), .pcm_r(pcm_r), .pcm_ce(pcm_ce),
-	.scanlines(video_cfg[1:0]), .dvi_mode(misc[2]), .mode720(video_cfg[14] & ~misc[1]),
+	.scanlines(video_cfg[1:0]), .dvi_mode(misc[2]), .mode720(m720_w),
 	.io_osd(io_osd), .io_strobe(io_strobe), .io_din(io_din),
 	.clk_pix(clk_pix), .clk_vid(clk_vid), .clk_x5(1'b0), .rst(reset),
 	.vga_r(vga_r), .vga_g(vga_g), .vga_b(vga_b), .vga_hs(vga_hs), .vga_vs(vga_vs),

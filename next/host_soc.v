@@ -296,7 +296,12 @@ reg        str_on = 0;
 reg [21:1] str_a = 0;
 reg  [7:0] str_n = 0;            // words of the block still to come
 reg  [1:0] str_st = 0;
-wire [21:1] str_a1 = {str_a[21:15], str_a[14:1] + 14'd1};
+// the next word of the ring: the two 32 KB rings at 0x3D0000 / 0x3D8000 wrap
+// in 15 bits, the 256 KB data ring at 0x380000 (0.27) in 18
+function [21:1] str_nx(input [21:1] a);
+	str_nx = a[18] ? {a[21:15], a[14:1] + 14'd1} : {a[21:18], a[17:1] + 17'd1};
+endfunction
+wire [21:1] str_a1 = str_nx(str_a);
 
 // ---------------------------------------------------------------- UART (115200 8N1)
 reg  [9:0] uart_sr = 10'h3FF;
@@ -387,7 +392,7 @@ always @(posedge clk) begin
 			tst_req_t <= ~tst_req_t; str_st <= 2'd2;
 		end
 		default: if (tst_req_t == tst_ack_t) begin
-			str_a <= {str_a1[21:15], str_a1[14:1] + 14'd1};
+			str_a <= str_nx(str_a1);
 			str_n <= str_n - 8'd1;
 			bout_v <= 0; str_st <= 2'd0;
 		end
