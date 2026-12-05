@@ -17,6 +17,49 @@ end
 endmodule
 
 
+// Linear interpolation between the samples of a stereo stream (0.26).  The
+// console's sound arrives at 32 kHz and an MSU-1 track at 44.1 kHz; HDMI
+// takes a sample at 48 kHz and the jack's modulator one every clock.  Until
+// 0.25 both were given the last sample that had arrived, so HDMI repeated
+// one sample in three of the console's (or dropped into the middle of a
+// step) and the jack put out stair-steps.  Here the output moves in a
+// straight line from each sample to the next, one sample behind the stream.
+// STEP is 2^20 / the stream's period in clocks.
+module audio_interp #(parameter STEP = 782)
+(
+	input                    clk,
+	input                    stb,        // a new sample is on din
+	input      signed [15:0] din_l,
+	input      signed [15:0] din_r,
+	output reg signed [15:0] out_l = 0,
+	output reg signed [15:0] out_r = 0
+);
+reg signed [15:0] c_l = 0, c_r = 0;      // the newest sample
+reg signed [15:0] p_l = 0, p_r = 0;      // the one before: where the line starts
+reg signed [16:0] d_l = 0, d_r = 0;      // newest - the one before
+reg        [20:0] ph = 21'h100000;       // how far along the line; [20] = at its end
+wire       [8:0]  fr = ph[20] ? 9'd256 : {1'b0, ph[19:12]};
+reg signed [15:0] q_l = 0, q_r = 0;
+reg signed [26:0] m_l = 0, m_r = 0;
+wire signed [18:0] s_l = q_l + m_l[26:8];
+wire signed [18:0] s_r = q_r + m_r[26:8];
+always @(posedge clk) begin
+	if (stb) begin
+		p_l <= c_l; c_l <= din_l; d_l <= din_l - c_l;
+		p_r <= c_r; c_r <= din_r; d_r <= din_r - c_r;
+		ph  <= 0;
+	end
+	else if (!ph[20]) ph <= ph + STEP[20:0];
+	// (the start of the line is delayed with the product, so the two always
+	// belong to the same pair of samples)
+	q_l <= p_l; m_l <= d_l * $signed({1'b0, fr});
+	q_r <= p_r; m_r <= d_r * $signed({1'b0, fr});
+	out_l <= s_l[15:0];
+	out_r <= s_r[15:0];
+end
+endmodule
+
+
 // Next joystick ports.  Both 9-pin ports share one set of input pins; the
 // FPGA selects the port with joysel.  Pins are active low (Atari wiring):
 // 1 up, 2 down, 3 left, 4 right, 6 fire 1, 9 fire 2.

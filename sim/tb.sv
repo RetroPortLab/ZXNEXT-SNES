@@ -217,4 +217,11 @@ always @(posedge clk_sys) begin
 		if ((sb_fast + sb_slow) % 500 == 1) $display("[msu] stream blocks: %0d at 21 MHz, %0d slower, %0d bad CRC", sb_fast, sb_slow, sb_bad);
 	end
 end
+// the console's sound: new samples a second (32000 wanted), counted over 0.25 s from the first
+integer au_n = 0, au_c = 0;
+always @(posedge clk_sys) begin
+	if (core.au_stb) au_n = au_n + 1;
+	if (au_n != 0) au_c = au_c + 1;
+	if (au_c == 10730769) $display("[tb] console sound: %0d samples a second", au_n * 4);
+end
 endmodule

@@ -115,7 +115,8 @@ entity SNES is
 		DBG_CPU_EN	: in std_logic;
 
 		AUDIO_L		: out std_logic_vector(15 downto 0);
-		AUDIO_R		: out std_logic_vector(15 downto 0)
+		AUDIO_R		: out std_logic_vector(15 downto 0);
+		SND_RDY		: out std_logic		-- SNESNext 0.26: one clock as AUDIO_L/R take a new sample
 	);
 end SNES;
 
@@ -433,7 +434,8 @@ begin
 		SS_DO			=> SS_DSP_DO,
 
 		AUDIO_L		=> AUDIO_L,
-		AUDIO_R		=> AUDIO_R
+		AUDIO_R		=> AUDIO_R,
+		SND_RDY		=> SND_RDY
 	);
 
 	SS_SPC_DO <= SS_SMP_DO when SS_SMP_SEL = '1' else SS_DSP_DO;

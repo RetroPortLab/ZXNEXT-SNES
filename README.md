@@ -2,7 +2,16 @@
 
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It is a port of MiSTer's SNES core (srg320), by Mike Cottrell. This is
-version 0.25.
+version 0.26.
+
+**New in 0.26:** smoother sound. The console makes 32,000 samples a second
+and an MSU-1 track 44,100; HDMI wants 48,000, and until 0.25 it was simply
+given the last sample to arrive, so the console's samples went out once and
+twice in turn (a slight roughness on high notes), and the jack put out
+stair-steps. Each
+stream is now drawn as straight lines between its samples before the two
+are mixed, for HDMI and the jack alike. The very top of the range is a
+little softer for it, as it is on a real SNES's output.
 
 **New in 0.25:** the SD card is read with more timing margin, which is the
 likely cause of MSU-1 video showing as garbage (not yet confirmed on a real

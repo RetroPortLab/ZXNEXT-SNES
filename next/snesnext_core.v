@@ -344,6 +344,7 @@ wire        BSRAM_CE_N, BSRAM_OE_N, BSRAM_WE_N;
 wire  [1:0] JOY1_DI, JOY2_DI;
 wire        JOY_STRB, JOY1_CLK, JOY2_CLK, JOY1_P6, JOY2_P6;
 wire [15:0] AUDIO_L, AUDIO_R;
+wire        SND_RDY;
 wire [23:0] RGB;
 
 SNES snes
@@ -444,7 +445,8 @@ SNES snes
 	.DBG_CPU_EN  (1'b1),
 
 	.AUDIO_L     (AUDIO_L),
-	.AUDIO_R     (AUDIO_R)
+	.AUDIO_R     (AUDIO_R),
+	.SND_RDY     (SND_RDY)
 );
 // (RGB_OUT is {B, G, R})
 assign vid_r = RGB[7:0];
@@ -984,22 +986,36 @@ end
 
 // mixed into the console's sound, at the MSU-1's volume, clipped.  The
 // console's samples are first taken into clk_sys registers with nothing in
-// the way (au_l / au_r, as until 0.16), and mixed a clock later: 0.18 to
-// 0.20 had the adder and the clipping in the crossing from clk_snes itself,
-// and ordinary games had noise in their sound at times.
+// the way (au_l / au_r, as until 0.16): 0.18 to 0.20 had the adder and the
+// clipping in the crossing from clk_snes itself, and ordinary games had
+// noise in their sound at times.
+//
+// 0.26: each stream is then drawn as straight lines between its samples
+// (audio_interp), and those are what is mixed.  SND_RDY is one clk_snes
+// clock (two of clk_sys) as the console's sample changes; an MSU-1 sample is
+// due on each 44.1 kHz tick.
 reg  signed [23:0] mv_l = 0, mv_r = 0;
 reg  [15:0] au_l = 0, au_r = 0;
 reg  [15:0] al = 0, ar = 0;
+reg         rdy_q = 0, au_stb = 0;
+wire signed [15:0] ai_l, ai_r, mi_l, mi_r;
+wire        m_tick = m_acc >= 24'd16740000 - 24'd17199;
 function [15:0] sat(input signed [16:0] v);
 	sat = (v[16] != v[15]) ? {v[16], {15{~v[16]}}} : v[15:0];
 endfunction
+// the console gives 32072 samples a second here (1338.3 clocks of clk_sys
+// each); 44.1 kHz is 973.31
+audio_interp #(.STEP(784))  a_int (.clk(clk_sys), .stb(au_stb), .din_l(au_l),    .din_r(au_r),    .out_l(ai_l), .out_r(ai_r));
+audio_interp #(.STEP(1077)) m_int (.clk(clk_sys), .stb(m_tick), .din_l(m_out_l), .din_r(m_out_r), .out_l(mi_l), .out_r(mi_r));
 always @(posedge clk_sys) begin
-	mv_l <= m_out_l * $signed({1'b0, msu_vol});
-	mv_r <= m_out_r * $signed({1'b0, msu_vol});
+	rdy_q  <= SND_RDY;
+	au_stb <= SND_RDY & ~rdy_q;
 	au_l <= AUDIO_L;
 	au_r <= AUDIO_R;
-	al <= sat($signed({au_l[15], au_l}) + $signed({mv_l[23], mv_l[23:8]}));
-	ar <= sat($signed({au_r[15], au_r}) + $signed({mv_r[23], mv_r[23:8]}));
+	mv_l <= mi_l * $signed({1'b0, msu_vol});
+	mv_r <= mi_r * $signed({1'b0, msu_vol});
+	al <= sat($signed({ai_l[15], ai_l}) + $signed({mv_l[23], mv_l[23:8]}));
+	ar <= sat($signed({ai_r[15], ai_r}) + $signed({mv_r[23], mv_r[23:8]}));
 end
 assign pcm_l = al;
 assign pcm_r = ar;
