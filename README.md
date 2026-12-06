@@ -60,6 +60,8 @@ MiSTer's SNES core (by srg320) to the Next, by Mike Cottrell (Retro Port Lab).
 **Sound**
 
 - Over HDMI (48 kHz) and from the Next's audio jack.
+- An optional low-pass filter, an MSU-1 volume setting, and stereo, mono or
+  swapped channels.
 - The console's sound and MSU-1 tracks are smoothed between samples before
   they are mixed.
 
@@ -69,6 +71,7 @@ MiSTer's SNES core (by srg320) to the Next, by Mike Cottrell (Retro Port Lab).
   including wireless receivers such as the 8BitDo M30 2.4G.
 - The Next's keyboard, or a PS/2 keyboard.
 - Every SNES button can be remapped to any pad button from the menu.
+- Autofire on a button of your choice.
 
 **Menu**
 
@@ -152,18 +155,33 @@ back.
 | --- | --- |
 | Game | Opens the game list |
 | Reset console | Restarts the current game |
-| Controls | Opens the controls page (below) |
-| Video region | Auto (as the cartridge says), NTSC 60 Hz or PAL 50 Hz |
-| Force 256px | Shows high-resolution lines as 256 pixels |
-| Aspect ratio | At 720p: 4:3, or "sharp, wider" (every dot 4 pixels). 480p is always 4:3 |
-| Hires blend | Blends pseudo-high-resolution lines, which some games use for transparency |
-| Scanlines | Off, 25 %, 50 % or 75 % |
+| Controls | Opens the Controls page |
+| Picture | Opens the Picture page |
+| Sound | Opens the Sound page |
+| Video region | Auto (as the cartridge says), NTSC 60 Hz or PAL 50 Hz. NTSC 60 Hz also runs a PAL game at 60 Hz |
 | Super FX turbo | Runs the Super FX chip at full speed for a smoother frame rate (off by default) |
-| HDMI audio | On, or off to send plain DVI for screens that need it |
 | HDMI video | 480p, or 720p (the VGA connector is off at 720p) |
 | VGA | As the Next is set up, 31 kHz, or 15 kHz RGB |
 | Start last game | Starts the last game at power-on instead of the menu |
 | Exit menu | Back to the game |
+
+The **Picture** page:
+
+| Item | What it does |
+| --- | --- |
+| Force 256px | Shows high-resolution lines as 256 pixels |
+| Aspect ratio | At 720p: 4:3, or "sharp, wider" (every dot 4 pixels). 480p is always 4:3 |
+| Hires blend | Blends pseudo-high-resolution lines, which some games use for transparency |
+| Scanlines | Off, 25 %, 50 % or 75 % |
+
+The **Sound** page:
+
+| Item | What it does |
+| --- | --- |
+| HDMI audio | On, or off to send plain DVI for screens that need it |
+| Low-pass filter | Off, light (13 kHz) or strong (6.7 kHz): rounds off the top of the sound, as a real console's output does |
+| MSU-1 volume | An MSU-1 track at 100, 75, 50 or 25 % of the level the game sets, to balance it against the game's own sound |
+| Channels | Stereo, mono, or left and right swapped |
 
 The **Controls** page:
 
@@ -171,6 +189,7 @@ The **Controls** page:
 | --- | --- |
 | Mega Drive pads | On to read 3- and 6-button pads (the default); off for plain joysticks |
 | Player 1 | Which joystick port is player 1 |
+| Autofire | Off, or one SNES button (A, B, X, Y, L or R) that fires 15 times a second while held |
 | B, A, Y, X, L, R, Select, Start | The pad button each SNES button uses |
 | Default buttons | Puts the usual layout back |
 

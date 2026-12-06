@@ -122,7 +122,8 @@ wire [55:0] keyb_matrix;
 wire  [5:0] joy_l, joy_r;
 wire  [5:0] ext_l, ext_r;
 wire [31:0] core_cfg;
-wire [23:0] pad_map;
+wire [26:0] pad_map;
+wire  [7:0] audio_cfg;
 // MSU-1 (see its sections below)
 localparam MSU_DBUF = 22'h3D0000, MSU_ABUF = 22'h3D8000;
 wire        msu_sel;
@@ -227,6 +228,7 @@ host_soc #(
 	.video_cfg    (video_cfg),
 	.core_cfg     (core_cfg),
 	.pad_map      (pad_map),
+	.audio_cfg    (audio_cfg),
 	.msu_cmd      (msu_cmd),
 	.msu_cmd_t    (msu_cmd_t),
 	.msu_aw       (msu_aw),
@@ -927,8 +929,21 @@ wire        pads_off = cfg_m[19];
 reg   [5:0] jl_s, jr_s;
 reg   [5:0] el_s, er_s;
 reg  [11:0] kp_s;
-reg  [23:0] pm_s;
+reg  [26:0] pm_s;
 always @(posedge clk_snes) begin jl_s <= joy_l; jr_s <= joy_r; el_s <= ext_l; er_s <= ext_r; kp_s <= kpad[11:0]; pm_s <= pad_map; end
+// 0.32, autofire: the SNES button pm_s[26:24] picks (1..6 = A B X Y L R,
+// bits 4..9 of a pad word) is let through two frames in four while it is
+// held, so a game sees it pressed and let go 15 times a second.  A frame is
+// one latch of the pads (JOY_STRB).
+reg  [1:0] af_n = 0;
+reg        strb_d = 0;
+always @(posedge clk_snes) begin strb_d <= JOY_STRB; if (JOY_STRB & ~strb_d) af_n <= af_n + 1'd1; end
+function [11:0] autofire(input [11:0] p);
+	begin
+		autofire = p;
+		if (pm_s[26:24] != 0 && af_n[1]) autofire[4'd3 + pm_s[26:24]] = 1'b0;
+	end
+endfunction
 function [11:0] snes_pad(input [5:0] j, input [5:0] e, input [23:0] m);
 	reg [7:0] s;
 	begin
@@ -938,8 +953,8 @@ function [11:0] snes_pad(input [5:0] j, input [5:0] e, input [23:0] m);
 		            j[3], j[2], j[1], j[0]};
 	end
 endfunction
-wire [11:0] p1 = pads_off ? 12'd0 : snes_pad(swap ? jl_s : jr_s, swap ? el_s : er_s, pm_s) | kp_s;   // player 1: the right port
-wire [11:0] p2 = pads_off ? 12'd0 : snes_pad(swap ? jr_s : jl_s, swap ? er_s : el_s, pm_s);
+wire [11:0] p1 = pads_off ? 12'd0 : autofire(snes_pad(swap ? jl_s : jr_s, swap ? el_s : er_s, pm_s[23:0]) | kp_s);   // player 1: the right port
+wire [11:0] p2 = pads_off ? 12'd0 : autofire(snes_pad(swap ? jr_s : jl_s, swap ? er_s : el_s, pm_s[23:0]));
 
 // the serial order: B Y Select Start Up Down Left Right A X L R, then 1s
 function [15:0] serial(input [11:0] p);
@@ -1009,6 +1024,19 @@ endfunction
 // each); 44.1 kHz is 973.31
 audio_interp #(.STEP(784))  a_int (.clk(clk_sys), .stb(au_stb), .din_l(au_l),    .din_r(au_r),    .out_l(ai_l), .out_r(ai_r));
 audio_interp #(.STEP(1077)) m_int (.clk(clk_sys), .stb(m_tick), .din_l(m_out_l), .din_r(m_out_r), .out_l(mi_l), .out_r(mi_r));
+// 0.32, the Sound page (audio_cfg): an MSU-1 track at 100, 75, 50 or 25 % of
+// the level the game sets; then stereo, mono or the two sides swapped; then
+// a one-pole low-pass at 13.3 kHz or 6.7 kHz (clk_sys / (2 pi 2^9 or 2^10)),
+// as a real console's output stage rounds the sound off.
+function signed [15:0] mlev(input signed [15:0] v);
+	case (audio_cfg[3:2])
+		2'd0: mlev = v;
+		2'd1: mlev = v - (v >>> 2);
+		2'd2: mlev = v >>> 1;
+		2'd3: mlev = v >>> 2;
+	endcase
+endfunction
+wire signed [15:0] ml = mlev(mv_l[23:8]), mr = mlev(mv_r[23:8]);
 always @(posedge clk_sys) begin
 	rdy_q  <= SND_RDY;
 	au_stb <= SND_RDY & ~rdy_q;
@@ -1016,11 +1044,25 @@ always @(posedge clk_sys) begin
 	au_r <= AUDIO_R;
 	mv_l <= mi_l * $signed({1'b0, msu_vol});
 	mv_r <= mi_r * $signed({1'b0, msu_vol});
-	al <= sat($signed({ai_l[15], ai_l}) + $signed({mv_l[23], mv_l[23:8]}));
-	ar <= sat($signed({ai_r[15], ai_r}) + $signed({mv_r[23], mv_r[23:8]}));
+	al <= sat($signed({ai_l[15], ai_l}) + $signed({ml[15], ml}));
+	ar <= sat($signed({ai_r[15], ai_r}) + $signed({mr[15], mr}));
 end
-assign pcm_l = al;
-assign pcm_r = ar;
+wire signed [16:0] mono = $signed({al[15], al}) + $signed({ar[15], ar});
+reg  signed [15:0] sl = 0, sr = 0;
+reg  signed [25:0] fl = 0, fr = 0;
+wire signed [25:0] fl_y = audio_cfg[7] ? fl >>> 10 : fl >>> 9;
+wire signed [25:0] fr_y = audio_cfg[7] ? fr >>> 10 : fr >>> 9;
+reg  [15:0] ol = 0, o_r = 0;
+always @(posedge clk_sys) begin
+	sl <= audio_cfg[4] ? mono[16:1] : audio_cfg[5] ? ar : al;
+	sr <= audio_cfg[4] ? mono[16:1] : audio_cfg[5] ? al : ar;
+	fl <= fl + sl - fl_y;
+	fr <= fr + sr - fr_y;
+	ol  <= |audio_cfg[7:6] ? fl_y[15:0] : sl;
+	o_r <= |audio_cfg[7:6] ? fr_y[15:0] : sr;
+end
+assign pcm_l = ol;
+assign pcm_r = o_r;
 
 // 48 kHz from 42.9231 MHz (27 x 62/39): add 13, wrap at 11625 (exact:
 // 48000 x 11625/13 = 42923077)
@@ -1031,7 +1073,7 @@ always @(posedge clk_sys) begin
 	else aacc <= aacc + 16'd13;
 end
 
-sigma_delta dac_l (.clk(clk_sys), .din(pcm_l), .dout(audio_l));
-sigma_delta dac_r (.clk(clk_sys), .din(pcm_r), .dout(audio_r));
+sigma_delta2 dac_l (.clk(clk_sys), .din(pcm_l), .dout(audio_l));
+sigma_delta2 dac_r (.clk(clk_sys), .din(pcm_r), .dout(audio_r));
 
 endmodule

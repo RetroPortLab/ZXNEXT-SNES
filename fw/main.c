@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.31"
+#define VERSION "SNESNext 0.32"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -58,6 +58,10 @@ static uint8_t hdmi720;          // HDMI as 1280x720p 60 Hz instead of 720x480p 
 static uint8_t autoload = 1;
 static uint8_t fx_turbo;         // the Super FX at 21 MHz always, with no waits in its multiplier
 static uint8_t ntsc_short;       // NTSC frames as a real console's (one line 4 clocks short every second frame)
+static uint8_t lowpass;          // sound: 0 as it comes, 1 a 13 kHz low-pass, 2 a 6.7 kHz one
+static uint8_t msu_level;        // an MSU-1 track at 100, 75, 50 or 25 % of the level the game sets
+static uint8_t stereo;           // 0 stereo, 1 mono, 2 left and right swapped
+static uint8_t autofire;         // 0 off, 1..6 SNES A B X Y L R fires by itself while held
 // the pad button each SNES button takes (both ports), in SNES order A B X Y
 // L R Select Start; pad buttons 0 B (fire 1), 1 C (fire 2), 2 A, 3 X, 4 Y,
 // 5 Z, 6 Start, 7 Mode
@@ -69,8 +73,53 @@ static void pad_map_write(void)
 {
 	uint32_t m = 0;
 	for (int i = 0; i < 8; i++) m |= (uint32_t)(btn_src[i] & 7) << (3 * i);
-	PAD_MAP = m;
+	PAD_MAP = m | ((uint32_t)autofire << 24);
 }
+
+// ------------------------------------------------------------ the on/off and
+// pick-one settings: one table for the menu's lines, the settings file's
+// keys and what has to be told when one changes (0.32; each used to have its
+// own lines in four places)
+enum { A_CORE = 1, A_VIDEO = 2, A_PADS = 4, A_RESTART = 8 };
+typedef struct {
+	const char *label, *key;       // menu line; settings key (0: one of the four kept as words, below)
+	uint8_t *var;
+	const char *const *names;      // the values' names (0: off / on)
+	uint8_t n, act;
+	const char *icon;
+} opt_t;
+static const char *const scan_names[4] = { "off", "light (25%)", "medium (50%)", "dark (75%)" };
+static const char *const af_names[7] = { "off", "SNES A", "SNES B", "SNES X", "SNES Y", "SNES L", "SNES R" };
+static const char *const aspect_names[2] = { "sharp, wider", "4:3" };
+static const char *const dvi_names[2] = { "off (DVI)", "on" };
+static const char *const lp_names[3] = { "off", "light", "strong" };
+static const char *const vol_names[4] = { "100%", "75%", "50%", "25%" };
+static const char *const st_names[3] = { "stereo", "mono", "swapped" };
+static const char *const region_names[3] = { "", "NTSC 60 Hz", "PAL 50 Hz" };
+static const char *const hd_names[2] = { "480p", "720p (VGA off)" };
+static const char *const vga_names[3] = { "", "31 kHz", "15 kHz RGB" };
+static const char *const yes_names[2] = { "no", "yes" };
+enum { O_MDPAD, O_SWAP, O_AUTOFIRE, O_F256, O_ASPECT, O_BLEND, O_SCAN, O_HDMIA, O_LOWPASS, O_MSUVOL, O_STEREO,
+       O_REGION, O_FXT, O_TIMING, O_VGA, O_AUTO, O_SHORT, N_OPT };
+static const opt_t opts[N_OPT] = {
+	{ "Mega Drive pads", "mdpads",          &mdpad,      0,            2, A_CORE,    IC_JOYSTICK },
+	{ "Player 1",        "joyswap",         &joyswap,    0,            2, A_CORE,    IC_JOYSTICK },   // (drawn as a port)
+	{ "Autofire",        "autofire",        &autofire,   af_names,     7, A_PADS,    IC_JOYSTICK },
+	{ "Force 256px",     "force256",        &force256,   0,            2, A_VIDEO,   IC_VIDEO },
+	{ "Aspect ratio",    0,                 &aspect43,   aspect_names, 2, A_VIDEO,   IC_VIDEO },
+	{ "Hires blend",     "blend",           &blend,      0,            2, A_CORE,    IC_VIDEO },
+	{ "Scanlines",       "scanlines",       &scanlines,  scan_names,   4, A_VIDEO,   IC_VIDEO },
+	{ "HDMI audio",      "hdmi_audio",      &hdmi_audio, dvi_names,    2, A_VIDEO,   IC_AUDIO },
+	{ "Low-pass filter", "lowpass",         &lowpass,    lp_names,     3, A_VIDEO,   IC_AUDIO },
+	{ "MSU-1 volume",    "msu_volume",      &msu_level,  vol_names,    4, A_VIDEO,   IC_AUDIO },
+	{ "Channels",        "stereo",          &stereo,     st_names,     3, A_VIDEO,   IC_AUDIO },
+	{ "Video region",    0,                 &region,     region_names, 3, A_RESTART, IC_VIDEO },
+	{ "Super FX turbo",  "fx_turbo",        &fx_turbo,   0,            2, A_CORE,    IC_KICK },
+	{ "HDMI video",      0,                 &hdmi720,    hd_names,     2, A_VIDEO,   IC_VIDEO },
+	{ "VGA",             0,                 &vga_mode,   vga_names,    3, A_VIDEO,   IC_VIDEO },
+	{ "Start last game", "autoload",        &autoload,   yes_names,    2, 0,         IC_KICK },
+	{ 0,                 "ntsc_short_line", &ntsc_short, 0,            2, A_CORE,    0 },             // (no menu line)
+};
 
 static uint32_t cfg_shadow;      // core_cfg
 static int rom_loaded;
@@ -86,11 +135,11 @@ static void cfg_save(void)
 	// result lines) and written in one go
 	FIL f; UINT n; char *line = (char *)scratch + 2048;
 	if (f_open(&f, cfg_name(), FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
-	snprintf_(line, 1000, "rom=%s\nmdpads=%u\njoyswap=%u\nregion=%s\nblend=%u\nscanlines=%u\nforce256=%u\naspect=%s\n"
-	                      "hdmi_audio=%u\nhdmi_video=%s\nvga=%s\nautoload=%u\nntsc_short_line=%u\nfx_turbo=%u\nbuttons=",
-	          rom_path, mdpad, joyswap, region == 1 ? "ntsc" : region == 2 ? "pal" : "auto", blend, scanlines, force256,
-	          aspect43 ? "4:3" : "sharp", hdmi_audio, hdmi720 ? "720p" : "480p",
-	          vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto", autoload, ntsc_short, fx_turbo);
+	snprintf_(line, 400, "rom=%s\nregion=%s\naspect=%s\nhdmi_video=%s\nvga=%s\n",
+	          rom_path, region == 1 ? "ntsc" : region == 2 ? "pal" : "auto", aspect43 ? "4:3" : "sharp", hdmi720 ? "720p" : "480p",
+	          vga_mode == 1 ? "31k" : vga_mode == 2 ? "15k" : "auto");
+	for (unsigned i = 0; i < N_OPT; i++) if (opts[i].key) snprintf_(line + strlen(line), 40, "%s=%u\n", opts[i].key, *opts[i].var);
+	strcpy(line + strlen(line), "buttons=");
 	char *b = line + strlen(line);
 	for (int i = 0; i < 8; i++) *b++ = '0' + btn_src[i];
 	*b++ = '\n';
@@ -137,14 +186,10 @@ static __attribute__((noinline)) void cfg_load(void)
 		char *v = strchr(l, '=');
 		if (v) {
 			*v++ = 0;
-			// (the on/off keys, 0.30: one loop over a table)
-			static const struct { const char *k; uint8_t *p; } flags[] = {
-				{ "mdpads", &mdpad }, { "joyswap", &joyswap }, { "blend", &blend }, { "force256", &force256 },
-				{ "hdmi_audio", &hdmi_audio }, { "autoload", &autoload }, { "ntsc_short_line", &ntsc_short }, { "fx_turbo", &fx_turbo } };
-			for (unsigned i = 0; i < 8; i++) if (!strcmp(l, flags[i].k)) *flags[i].p = v[0] == '1';
+			// (the keys with numbers, from the table)
+			for (unsigned i = 0; i < N_OPT; i++) if (opts[i].key && !strcmp(l, opts[i].key)) { unsigned x = atoi_(v); if (x < opts[i].n) *opts[i].var = x; }
 			if (!strcmp(l, "rom")) strlcpy_(rom_path, v, sizeof(rom_path));
 			else if (!strcmp(l, "region")) region = !strcmp(v, "ntsc") ? 1 : !strcmp(v, "pal") ? 2 : 0;
-			else if (!strcmp(l, "scanlines")) scanlines = atoi_(v) & 3;
 			else if (!strcmp(l, "aspect")) aspect43 = v[0] == '4';
 			else if (!strcmp(l, "hdmi_video")) hdmi720 = !strcmp(v, "720p");
 			else if (!strcmp(l, "vga")) vga_mode = !strcmp(v, "31k") ? 1 : !strcmp(v, "15k") ? 2 : 0;
@@ -163,6 +208,7 @@ static void set_video(void)
 	VIDEO = (scanlines & 3) | (force256 << 2) | (aspect43 << 3) | ((uint32_t)hdmi720 << 14);
 	int rgb = vga_mode == 2 || (vga_mode == 0 && next_rgb == 1);
 	MISC  = (hdmi_audio ? 0 : MISC_DVI) | (rgb ? MISC_RGB15K : 0);
+	AUDIO_CFG = (msu_level << 2) | (stereo << 4) | (lowpass << 6);
 }
 
 static void core_write(void)
@@ -756,10 +802,18 @@ static void win_start(const char *name)
 }
 
 // ------------------------------------------------------------ menu
-enum { M_MAIN, M_FILES, M_OPTS, M_CTRL };
-enum { MI_LOAD, MI_RESET, MI_CTRL, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_FXT, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
-// the Controls page: pads, then the eight SNES buttons
-enum { CI_MDPAD, CI_SWAP, CI_BTN0, CI_DEFAULT = CI_BTN0 + 8, CI_BACK, CTRL_ITEMS };
+// The pages: M_MAIN, and three it leads to.  A page is a list of lines, each a
+// setting from opts or one of the I_ lines; | RULE draws a rule under it.
+enum { M_MAIN, M_CTRL, M_PIC, M_SND, M_FILES };
+enum { I_GAME = N_OPT, I_RESET, I_CTRL, I_PIC, I_SND, I_DEFAULT, I_BACK, I_BTN0, I_END = 0x7F, RULE = 0x80 };
+static const uint8_t pg_main[] = { I_GAME, I_RESET | RULE, I_CTRL, I_PIC, I_SND | RULE, O_REGION, O_FXT, O_TIMING, O_VGA | RULE, O_AUTO, I_BACK, I_END };
+static const uint8_t pg_ctrl[] = { O_MDPAD, O_SWAP, O_AUTOFIRE | RULE, I_BTN0, I_BTN0 + 1, I_BTN0 + 2, I_BTN0 + 3, I_BTN0 + 4, I_BTN0 + 5,
+                                   I_BTN0 + 6, (I_BTN0 + 7) | RULE, I_DEFAULT, I_BACK, I_END };
+static const uint8_t pg_pic[]  = { O_F256, O_ASPECT, O_BLEND, O_SCAN | RULE, I_BACK, I_END };
+static const uint8_t pg_snd[]  = { O_HDMIA, O_LOWPASS, O_MSUVOL, O_STEREO | RULE, I_BACK, I_END };
+static const uint8_t *const pages[4] = { pg_main, pg_ctrl, pg_pic, pg_snd };
+static const char *const page_names[4] = { 0, "Controls", "Picture", "Sound" };
+static int cur_item(void);
 // Controls page, Enter on a SNES button: the next pad button pressed becomes
 // its button.  1 waiting for every button up (the fire that chose the line),
 // 2 listening, 3 waiting for that button up again
@@ -777,6 +831,8 @@ static const char *scrolled(const char *s, int room)
 	int pos = scroll_t < 5 ? 0 : scroll_t - 5;
 	return s + (pos > max ? max : pos);
 }
+
+static int cur_item(void) { return menu_mode == M_FILES ? I_END : pages[menu_mode][menu_sel] & 0x7F; }
 
 static void draw_title(const char *page)
 {
@@ -797,60 +853,45 @@ static void draw_footer(const char *text, int warn)
 	osd_style(15, warn ? ST_WARN : ST_FOOT);
 }
 
-static const char *const scan_names[4] = { "off", "light (25%)", "medium (50%)", "dark (75%)" };
-
 static void draw_menu(void)
 {
 	char v[40];
 	osd_clear();
 	scroll_on = 0;
-	if (menu_mode == M_MAIN) {
-		draw_title(0);
-		for (int i = 0; i < MAIN_ITEMS; i++) {
-			int sel = i == menu_sel, l = 1 + i;
-			switch (i) {
-			case MI_LOAD:     { const char *g = rom_path[0] ? basename_(rom_path) : "none";
-			                    osd_item(l, IC_KICK, "Game", sel ? scrolled(g, 23) : g, sel, 0); break; }
-			case MI_RESET:    osd_item(l, IC_RESET, "Reset console", 0, sel, 0); break;
-			case MI_CTRL:     osd_item(l, IC_JOYSTICK, "Controls", "pads, buttons", sel, 0); break;
-			case MI_REGION:   osd_item(l, IC_VIDEO, "Video region", region == 1 ? "NTSC 60 Hz" : region == 2 ? "PAL 50 Hz" : rom_pal ? "Auto: PAL" : "Auto: NTSC", sel, 1); break;
-			case MI_F256:     osd_item(l, IC_VIDEO, "Force 256px", force256 ? "on" : "off", sel, 1); break;
-			case MI_ASPECT:   // 480p is always 4:3: show the line greyed out and skip over it
-			                  if (!hdmi720) { osd_item(l, IC_VIDEO, "Aspect ratio", "4:3 (480p)", 0, 0); osd_style(l, ST_DIM); }
-			                  else osd_item(l, IC_VIDEO, "Aspect ratio", aspect43 ? "4:3" : "sharp, wider", sel, 1);
-			                  break;
-			case MI_BLEND:    osd_item(l, IC_VIDEO, "Hires blend", blend ? "on" : "off", sel, 1); break;
-			case MI_SCAN:     osd_item(l, IC_VIDEO, "Scanlines", scan_names[scanlines], sel, 1); break;
-			case MI_FXT:      osd_item(l, IC_KICK, "Super FX turbo", fx_turbo ? "on" : "off", sel, 1); break;
-			case MI_HDMI:     osd_item(l, IC_AUDIO, "HDMI audio", hdmi_audio ? "on" : "off (DVI)", sel, 1); break;
-			case MI_TIMING:   osd_item(l, IC_VIDEO, "HDMI video", hdmi720 ? "720p (VGA off)" : "480p", sel, 1); break;
-			case MI_VGA:      { int rgb = vga_mode == 2 || (vga_mode == 0 && next_rgb == 1);
-			                    osd_item(l, IC_VIDEO, "VGA", vga_mode == 1 ? "31 kHz" : vga_mode == 2 ? "15 kHz RGB" : rgb ? "as Next: RGB" : "as Next: 31 kHz", sel, 1); break; }
-			case MI_AUTO:     osd_item(l, IC_KICK, "Start last game", autoload ? "yes" : "no", sel, 1); break;
-			case MI_EXIT:     osd_item(l, IC_EXIT, "Exit menu", 0, sel, 0); break;
+	if (menu_mode != M_FILES) {
+		const uint8_t *pg = pages[menu_mode];
+		int it = cur_item();
+		draw_title(page_names[menu_mode]);
+		for (int i = 0; pg[i] != I_END; i++) {
+			int x = pg[i] & 0x7F, sel = i == menu_sel, l = 1 + i;
+			if (x < N_OPT) {
+				const opt_t *o = &opts[x]; uint8_t val = *o->var;
+				const char *t = o->names ? o->names[val] : val ? "on" : "off";
+				if (x == O_SWAP) t = val ? "left port" : "right port";
+				if (x == O_REGION && !val) t = rom_pal ? "Auto: PAL" : "Auto: NTSC";
+				if (x == O_VGA && !val) t = next_rgb == 1 ? "as Next: RGB" : "as Next: 31 kHz";
+				if (x == O_ASPECT && !hdmi720) { osd_item(l, o->icon, o->label, "4:3 (480p)", 0, 0); osd_style(l, ST_DIM); }
+				else osd_item(l, o->icon, o->label, t, sel, 1);
 			}
+			else if (x == I_GAME) {
+				const char *g = rom_path[0] ? basename_(rom_path) : "none";
+				osd_item(l, IC_KICK, "Game", sel ? scrolled(g, 23) : g, sel, 0);
+			}
+			else if (x >= I_BTN0)
+				osd_item(l, IC_JOYSTICK, snes_btn_names[x - I_BTN0],
+				         sel && (cap_state == 1 || cap_state == 2) ? "press a button" : pad_btn_names[btn_src[x - I_BTN0]], sel, 1);
+			else {
+				static const char *const names[6] = { "Reset console", "Controls", "Picture", "Sound", "Default buttons", "Back" };
+				static const char *const hints[3] = { "pads, buttons", "size, scanlines", "filter, volume" };
+				osd_item(l, x == I_BACK ? IC_EXIT : x == I_RESET || x == I_DEFAULT ? IC_RESET : x == I_CTRL ? IC_JOYSTICK : x == I_PIC ? IC_VIDEO : IC_AUDIO,
+				         x == I_BACK && menu_mode == M_MAIN ? "Exit menu" : names[x - I_RESET], x >= I_CTRL && x <= I_SND ? hints[x - I_CTRL] : 0, sel, 0);
+			}
+			if (pg[i] & RULE) osd_rule(l);
 		}
-		osd_rule(1 + MI_RESET); osd_rule(1 + MI_CTRL); osd_rule(1 + MI_VGA); osd_rule(1 + MI_AUTO);
-		if (!sd_mounted) draw_footer("No SD card / FAT32", 1);
-		else if (status_msg[0]) draw_footer(status_msg, 1);
-		else if (!rom_loaded) draw_footer("Choose a game in /snes", 0);
-		else if (menu_sel >= MI_REGION && menu_sel <= MI_AUTO) draw_footer("\x1e \x1f change   Esc close", 0);
-		else draw_footer("Enter select   Esc close", 0);
-	}
-	else if (menu_mode == M_CTRL) {
-		draw_title("Controls");
-		for (int i = 0; i < CTRL_ITEMS; i++) {
-			int sel = i == menu_sel, l = 1 + i;
-			if (i == CI_MDPAD)        osd_item(l, IC_JOYSTICK, "Mega Drive pads", mdpad ? "on" : "off", sel, 1);
-			else if (i == CI_SWAP)    osd_item(l, IC_JOYSTICK, "Player 1", joyswap ? "left port" : "right port", sel, 1);
-			else if (i < CI_DEFAULT)  osd_item(l, IC_JOYSTICK, snes_btn_names[i - CI_BTN0],
-			                                   sel && (cap_state == 1 || cap_state == 2) ? "press a button" : pad_btn_names[btn_src[i - CI_BTN0]], sel, 1);
-			else if (i == CI_DEFAULT) osd_item(l, IC_RESET, "Default buttons", 0, sel, 0);
-			else                      osd_item(l, IC_EXIT, "Back", 0, sel, 0);
-		}
-		osd_rule(1 + CI_SWAP); osd_rule(CI_DEFAULT);
-		draw_footer(menu_sel >= CI_DEFAULT ? "Enter select   Esc back" :
-		            menu_sel >= CI_BTN0 ? "\x1e \x1f change  Enter: listen" : "\x1e \x1f change   Esc back", 0);
+		if (menu_mode == M_MAIN && !sd_mounted) draw_footer("No SD card / FAT32", 1);
+		else if (menu_mode == M_MAIN && status_msg[0]) draw_footer(status_msg, 1);
+		else if (menu_mode == M_MAIN && !rom_loaded) draw_footer("Choose a game in /snes", 0);
+		else draw_footer(it >= I_BTN0 ? "\x1e \x1f change  Enter: listen" : it < N_OPT ? "\x1e \x1f change   Esc back" : "Enter select   Esc back", 0);
 	}
 	else {
 		draw_title("Choose a game");
@@ -909,51 +950,43 @@ static __attribute__((noinline)) void menu_key(int k)
 {
 	scroll_t = 0;
 	if (cap_state) { cap_state = 0; draw_menu(); return; }   // listening for a pad button: any key cancels
-	if (menu_mode == M_MAIN) {
-		int d = k == MK_LEFT ? -1 : 1;
+	if (menu_mode != M_FILES) {
+		const uint8_t *pg = pages[menu_mode];
+		int n = 0, it = cur_item();
+		while (pg[n] != I_END) n++;
 		switch (k) {
-		case MK_UP:   menu_sel = (menu_sel + MAIN_ITEMS - 1) % MAIN_ITEMS;
-		              if (menu_sel == MI_ASPECT && !hdmi720) menu_sel--; break;
-		case MK_DOWN: menu_sel = (menu_sel + 1) % MAIN_ITEMS;
-		              if (menu_sel == MI_ASPECT && !hdmi720) menu_sel++; break;
-		case MK_ESC: case MK_BACK: menu_close(); return;
-		case MK_LEFT: case MK_RIGHT: case MK_ENTER:
-			switch (menu_sel) {
-			case MI_LOAD:  if (k == MK_ENTER || k == MK_RIGHT) open_files(); break;
-			case MI_RESET: if (k == MK_ENTER) { console_reset(); menu_close(); return; } break;
-			case MI_CTRL:     if (k == MK_ENTER || k == MK_RIGHT) { menu_mode = M_CTRL; menu_sel = 0; } break;
-			case MI_REGION:   region = (region + (d < 0 ? 2 : 1)) % 3; cfg_save(); console_restart(); break;
-			case MI_F256:     force256 = !force256; set_video(); cfg_save(); break;
-			case MI_ASPECT:   if (hdmi720) { aspect43 = !aspect43; set_video(); cfg_save(); } break;
-			case MI_BLEND:    blend = !blend; core_write(); cfg_save(); break;
-			case MI_SCAN:     scanlines = (scanlines + d) & 3; set_video(); cfg_save(); break;
-			case MI_FXT:      fx_turbo = !fx_turbo; core_write(); cfg_save(); break;
-			case MI_HDMI:     hdmi_audio = !hdmi_audio; set_video(); cfg_save(); break;
-			case MI_TIMING:   hdmi720 = !hdmi720; set_video(); cfg_save(); break;
-			case MI_VGA:      vga_mode = (vga_mode + (d < 0 ? 2 : 1)) % 3; set_video(); cfg_save(); break;
-			case MI_AUTO:     autoload = !autoload; cfg_save(); break;
-			case MI_EXIT:     if (k == MK_ENTER) { menu_close(); return; } break;
-			}
+		case MK_UP: case MK_DOWN:
+			// (round the page; the aspect ratio's line is passed over at 480p)
+			do menu_sel = (menu_sel + (k == MK_UP ? n - 1 : 1)) % n; while (cur_item() == O_ASPECT && !hdmi720);
 			break;
-		}
-	}
-	else if (menu_mode == M_CTRL) {
-		int d = k == MK_LEFT ? -1 : 1;
-		switch (k) {
-		case MK_UP:   menu_sel = (menu_sel + CTRL_ITEMS - 1) % CTRL_ITEMS; break;
-		case MK_DOWN: menu_sel = (menu_sel + 1) % CTRL_ITEMS; break;
-		case MK_ESC: case MK_BACK: menu_mode = M_MAIN; menu_sel = MI_CTRL; break;
-		case MK_LEFT: case MK_RIGHT: case MK_ENTER:
-			if (menu_sel == CI_MDPAD)      { mdpad = !mdpad; core_write(); cfg_save(); }
-			else if (menu_sel == CI_SWAP)  { joyswap = !joyswap; core_write(); cfg_save(); }
-			else if (menu_sel < CI_DEFAULT) {
-				uint8_t *s = &btn_src[menu_sel - CI_BTN0];
+		case MK_ESC: case MK_BACK:
+		back:
+			if (menu_mode == M_MAIN) { menu_close(); return; }
+			menu_sel = menu_mode + 1; menu_mode = M_MAIN;      // (onto the line that led to the page)
+			break;
+		default:
+			if (it < N_OPT) {
+				const opt_t *o = &opts[it];
+				*o->var = (*o->var + (k == MK_LEFT ? o->n - 1 : 1)) % o->n;
+				if (o->act & A_CORE)  core_write();
+				if (o->act & A_VIDEO) set_video();
+				if (o->act & A_PADS)  pad_map_write();
+				cfg_save();
+				if (o->act & A_RESTART) console_restart();
+			}
+			else if (it >= I_BTN0) {
+				uint8_t *b = &btn_src[it - I_BTN0];
 				if (k == MK_ENTER) { cap_state = 1; break; }   // listen for a pad button
-				*s = (*s + (d < 0 ? 7 : 1)) & 7;
+				*b = (*b + (k == MK_LEFT ? 7 : 1)) & 7;
 				pad_map_write(); cfg_save();
 			}
-			else if (k == MK_ENTER && menu_sel == CI_DEFAULT) { memcpy(btn_src, btn_default, 8); pad_map_write(); cfg_save(); }
-			else if (k == MK_ENTER) { menu_mode = M_MAIN; menu_sel = MI_CTRL; }
+			else if (k == MK_LEFT) break;
+			else if (it == I_GAME) open_files();
+			else if (it >= I_CTRL && it <= I_SND) { menu_mode = M_CTRL + it - I_CTRL; menu_sel = 0; }
+			else if (k != MK_ENTER) break;
+			else if (it == I_RESET) { console_reset(); menu_close(); return; }
+			else if (it == I_DEFAULT) { memcpy(btn_src, btn_default, 8); pad_map_write(); cfg_save(); }
+			else goto back;
 			break;
 		}
 	}
@@ -980,7 +1013,7 @@ static __attribute__((noinline)) void menu_key(int k)
 			if (menu_top + wn < file_count) { menu_top += wn; win_load(SLOTP(wn - 1), 0); menu_sel = menu_top; }
 			else if (file_count) menu_sel = file_count - 1;
 			break;
-		case MK_ESC: case MK_BACK: menu_mode = M_MAIN; menu_sel = MI_LOAD; break;
+		case MK_ESC: case MK_BACK: menu_mode = M_MAIN; menu_sel = 0; break;
 		case MK_ENTER:
 			if (!file_count) break;
 			if (ISDIR(menu_sel)) {
@@ -1000,7 +1033,7 @@ static __attribute__((noinline)) void menu_key(int k)
 					menu_close();
 					return;
 				}
-				menu_mode = M_MAIN; menu_sel = MI_LOAD;
+				menu_mode = M_MAIN; menu_sel = 0;
 			}
 			break;
 		default:
@@ -1077,7 +1110,7 @@ static void capture_poll(void)
 	}
 	else {
 		if (!r) return;
-		for (int i = 0; i < 8; i++) if ((r >> bit[i]) & 1) { btn_src[menu_sel - CI_BTN0] = i; break; }
+		for (int i = 0; i < 8; i++) if ((r >> bit[i]) & 1) { btn_src[cur_item() - I_BTN0] = i; break; }
 		pad_map_write(); cfg_save();
 		cap_state = 3;
 	}

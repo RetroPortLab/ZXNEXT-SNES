@@ -102,7 +102,8 @@ module host_soc #(
 	// [2:0] A [5:3] B [8:6] X [11:9] Y [14:12] L [17:15] R [20:18] Select
 	// [23:21] Start; each picks a pad button: 0 B (fire 1), 1 C (fire 2),
 	// 2 A, 3 X, 4 Y, 5 Z, 6 Start, 7 Mode
-	output reg [23:0] pad_map = 24'hDEB881,
+	output reg [26:0] pad_map = 27'h0DEB881,   // [26:24] (0.32) autofire: 0 off, 1..6 SNES A B X Y L R
+	output reg [7:0]  audio_cfg = 0,           // (0.32, register 0x2E) [3:2] MSU-1 level, [5:4] stereo/mono/swapped, [7:6] low-pass
 	// SNESNext 0.18: MSU-1 (msu1.v and the core's audio player)
 	//   0x2A W  msu_cmd (toggles msu_cmd_t)   R  msu_r0: events and settings
 	//   0x2B W  msu_aw  (toggles msu_aw_t)    R  msu_r1: the data port offset
@@ -474,7 +475,8 @@ always @(posedge clk) begin
 				6'h19: joy_mask <= mem_wdata[21:0];
 				6'h1B: video_cfg <= mem_wdata[15:0];
 				6'h1C: core_cfg <= mem_wdata;
-				6'h29: pad_map <= mem_wdata[23:0];
+				6'h29: pad_map <= mem_wdata[26:0];
+				6'h2E: audio_cfg <= mem_wdata[7:0];
 				6'h2A: begin msu_cmd <= mem_wdata[7:0]; msu_cmd_t <= ~msu_cmd_t; end
 				6'h2B: begin msu_aw <= mem_wdata[17:0]; msu_aw_t <= ~msu_aw_t; end
 				6'h20: begin cd_dat <= mem_wdata[10:0]; cd_dat_wr <= 1; end

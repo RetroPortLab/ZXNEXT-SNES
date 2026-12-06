@@ -17,6 +17,33 @@ end
 endmodule
 
 
+// Second-order sigma-delta DAC (0.32), for the same outputs.  The first-order
+// one above leaves tones in the audio band with a quiet or steady input (a
+// faint whine or hiss in quiet passages); here the rounding error of the
+// last two bits is fed back (v = in + 2 e1 - e2), which pushes it far above
+// what can be heard: in a model at this clock, 45 to 50 dB less noise below
+// 20 kHz.  The output swings 1.25 x full scale (Q), which keeps the loop
+// steady up to a full-scale input (the error stays under 9 Q; it is held to
+// 25 Q regardless) and makes the jack 1.9 dB quieter.
+module sigma_delta2
+(
+	input         clk,
+	input  [15:0] din,      // signed
+	output reg    dout = 0
+);
+localparam signed [22:0] Q = 23'sd40960;
+reg  signed [20:0] e1 = 0, e2 = 0;
+wire signed [22:0] v = $signed({{7{din[15]}}, din}) + $signed({e1[20], e1, 1'b0}) - $signed({{2{e2[20]}}, e2});
+wire               y = ~v[22];
+wire signed [22:0] e = y ? v - Q : v + Q;
+always @(posedge clk) begin
+	dout <= y;
+	e2   <= e1;
+	e1   <= (e[22] != e[21] || e[21] != e[20]) ? {e[22], {20{~e[22]}}} : e[20:0];
+end
+endmodule
+
+
 // Linear interpolation between the samples of a stereo stream (0.26).  The
 // console's sound arrives at 32 kHz and an MSU-1 track at 44.1 kHz; HDMI
 // takes a sample at 48 kHz and the jack's modulator one every clock.  Until
