@@ -158,6 +158,7 @@ back.
 | Aspect ratio | At 720p: 4:3, or "sharp, wider" (every dot 4 pixels). 480p is always 4:3 |
 | Hires blend | Blends pseudo-high-resolution lines, which some games use for transparency |
 | Scanlines | Off, 25 %, 50 % or 75 % |
+| Super FX turbo | Runs the Super FX chip at full speed for a smoother frame rate (off by default) |
 | HDMI audio | On, or off to send plain DVI for screens that need it |
 | HDMI video | 480p, or 720p (the VGA connector is off at 720p) |
 | VGA | As the Next is set up, 31 kHz, or 15 kHz RGB |
@@ -211,11 +212,10 @@ Keyboard:
 ## Special-chip games
 
 - **Super FX** games need nothing extra. Just load them.
-  For a smoother frame rate, add the line `fx_turbo=1` to
-  `\snes\snesnext.cfg` (with the core not running) and start the core again:
-  the Super FX chip then runs at its full speed whatever the game asks for,
-  with no waits in its multiplier. Games were written for the real chip's
-  speed, so some may run too fast or misbehave; `fx_turbo=0` puts it back.
+  For a smoother frame rate, turn on **Super FX turbo** in the menu: the
+  Super FX chip then runs at its full speed whatever the game asks for, with
+  no waits in its multiplier. Games were written for the real chip's speed,
+  so some may run too fast or misbehave; turn it off again if so.
 - **DSP** games need the chip's own ROM in `\snes`: `dsp1.rom` or `dsp1b.rom`
   (either works for both), `dsp2.rom`, `dsp3.rom`, `dsp4.rom`. They are 8192
   bytes each, the same files other emulators use, and are not included. The

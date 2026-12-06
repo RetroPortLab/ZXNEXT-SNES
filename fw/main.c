@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.30"
+#define VERSION "SNESNext 0.31"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -167,7 +167,7 @@ static void set_video(void)
 
 static void core_write(void)
 {
-	uint32_t c = cfg_shadow & ~(CC_MDPAD | CC_SWAP | CC_PADS_OFF | CC_BLEND | CC_PAL | CC_SHORT);
+	uint32_t c = cfg_shadow & ~(CC_MDPAD | CC_SWAP | CC_PADS_OFF | CC_BLEND | CC_PAL | CC_SHORT | CC_FXT);
 	if (ntsc_short) c |= CC_SHORT;
 	if (fx_turbo) c |= CC_FXT;
 	if (mdpad)    c |= CC_MDPAD;
@@ -757,7 +757,7 @@ static void win_start(const char *name)
 
 // ------------------------------------------------------------ menu
 enum { M_MAIN, M_FILES, M_OPTS, M_CTRL };
-enum { MI_LOAD, MI_RESET, MI_CTRL, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
+enum { MI_LOAD, MI_RESET, MI_CTRL, MI_REGION, MI_F256, MI_ASPECT, MI_BLEND, MI_SCAN, MI_FXT, MI_HDMI, MI_TIMING, MI_VGA, MI_AUTO, MI_EXIT, MAIN_ITEMS };
 // the Controls page: pads, then the eight SNES buttons
 enum { CI_MDPAD, CI_SWAP, CI_BTN0, CI_DEFAULT = CI_BTN0 + 8, CI_BACK, CTRL_ITEMS };
 // Controls page, Enter on a SNES button: the next pad button pressed becomes
@@ -821,6 +821,7 @@ static void draw_menu(void)
 			                  break;
 			case MI_BLEND:    osd_item(l, IC_VIDEO, "Hires blend", blend ? "on" : "off", sel, 1); break;
 			case MI_SCAN:     osd_item(l, IC_VIDEO, "Scanlines", scan_names[scanlines], sel, 1); break;
+			case MI_FXT:      osd_item(l, IC_KICK, "Super FX turbo", fx_turbo ? "on" : "off", sel, 1); break;
 			case MI_HDMI:     osd_item(l, IC_AUDIO, "HDMI audio", hdmi_audio ? "on" : "off (DVI)", sel, 1); break;
 			case MI_TIMING:   osd_item(l, IC_VIDEO, "HDMI video", hdmi720 ? "720p (VGA off)" : "480p", sel, 1); break;
 			case MI_VGA:      { int rgb = vga_mode == 2 || (vga_mode == 0 && next_rgb == 1);
@@ -926,6 +927,7 @@ static __attribute__((noinline)) void menu_key(int k)
 			case MI_ASPECT:   if (hdmi720) { aspect43 = !aspect43; set_video(); cfg_save(); } break;
 			case MI_BLEND:    blend = !blend; core_write(); cfg_save(); break;
 			case MI_SCAN:     scanlines = (scanlines + d) & 3; set_video(); cfg_save(); break;
+			case MI_FXT:      fx_turbo = !fx_turbo; core_write(); cfg_save(); break;
 			case MI_HDMI:     hdmi_audio = !hdmi_audio; set_video(); cfg_save(); break;
 			case MI_TIMING:   hdmi720 = !hdmi720; set_video(); cfg_save(); break;
 			case MI_VGA:      vga_mode = (vga_mode + (d < 0 ? 2 : 1)) % 3; set_video(); cfg_save(); break;
