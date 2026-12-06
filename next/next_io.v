@@ -25,6 +25,7 @@ endmodule
 // 20 kHz.  The output swings 1.25 x full scale (Q), which keeps the loop
 // steady up to a full-scale input (the error stays under 9 Q; it is held to
 // 25 Q regardless) and makes the jack 1.9 dB quieter.
+(* use_dsp = "yes" *)   // (0.32: the adders in DSP blocks, of which there are plenty, not LUTs)
 module sigma_delta2
 (
 	input         clk,
@@ -32,14 +33,35 @@ module sigma_delta2
 	output reg    dout = 0
 );
 localparam signed [22:0] Q = 23'sd40960;
-reg  signed [20:0] e1 = 0, e2 = 0;
-wire signed [22:0] v = $signed({{7{din[15]}}, din}) + $signed({e1[20], e1, 1'b0}) - $signed({{2{e2[20]}}, e2});
+// (for an input inside 16 bits the error stays under 9 Q, so e1 and e2 need
+// no clamping: 21 bits hold 25 Q)
+reg  signed [22:0] e1 = 0, e2 = 0;
+wire signed [22:0] v = $signed({{7{din[15]}}, din}) + (e1 <<< 1) - e2;
 wire               y = ~v[22];
-wire signed [22:0] e = y ? v - Q : v + Q;
 always @(posedge clk) begin
 	dout <= y;
 	e2   <= e1;
-	e1   <= (e[22] != e[21] || e[21] != e[20]) ? {e[22], {20{~e[22]}}} : e[20:0];
+	e1   <= y ? v - Q : v + Q;
+end
+endmodule
+
+// One-pole low-pass (0.32): acc moves towards x by (x - acc / 2^10) x b each
+// clock; b = 2 puts the pole at clk / (2 pi 2^9) (13.3 kHz at 42.9 MHz), b = 1
+// at 6.7 kHz.  In a DSP block: the pre-adder, a multiply by 1 or 2 and the
+// accumulator.
+(* use_dsp = "yes" *)
+module lowpass1
+(
+	input                    clk,
+	input             [1:0]  mode,     // 0 off, 1 13.3 kHz, 2 6.7 kHz
+	input      signed [15:0] x,
+	output reg signed [15:0] y = 0
+);
+reg  signed [26:0] acc = 0;
+wire signed [16:0] d = $signed({x[15], x}) - $signed(acc[26:10]);
+always @(posedge clk) begin
+	acc <= acc + d * $signed({1'b0, mode[0], ~mode[0]});
+	y   <= mode != 0 ? acc[25:10] : x;
 end
 endmodule
 

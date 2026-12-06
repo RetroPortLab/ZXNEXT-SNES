@@ -1049,20 +1049,12 @@ always @(posedge clk_sys) begin
 end
 wire signed [16:0] mono = $signed({al[15], al}) + $signed({ar[15], ar});
 reg  signed [15:0] sl = 0, sr = 0;
-reg  signed [25:0] fl = 0, fr = 0;
-wire signed [25:0] fl_y = audio_cfg[7] ? fl >>> 10 : fl >>> 9;
-wire signed [25:0] fr_y = audio_cfg[7] ? fr >>> 10 : fr >>> 9;
-reg  [15:0] ol = 0, o_r = 0;
 always @(posedge clk_sys) begin
 	sl <= audio_cfg[4] ? mono[16:1] : audio_cfg[5] ? ar : al;
 	sr <= audio_cfg[4] ? mono[16:1] : audio_cfg[5] ? al : ar;
-	fl <= fl + sl - fl_y;
-	fr <= fr + sr - fr_y;
-	ol  <= |audio_cfg[7:6] ? fl_y[15:0] : sl;
-	o_r <= |audio_cfg[7:6] ? fr_y[15:0] : sr;
 end
-assign pcm_l = ol;
-assign pcm_r = o_r;
+lowpass1 lp_l (.clk(clk_sys), .mode(audio_cfg[7:6]), .x(sl), .y(pcm_l));
+lowpass1 lp_r (.clk(clk_sys), .mode(audio_cfg[7:6]), .x(sr), .y(pcm_r));
 
 // 48 kHz from 42.9231 MHz (27 x 62/39): add 13, wrap at 11625 (exact:
 // 48000 x 11625/13 = 42923077)
