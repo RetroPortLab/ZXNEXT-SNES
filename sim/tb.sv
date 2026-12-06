@@ -232,4 +232,33 @@ always @(posedge clk_sys) begin
 	if (au_n != 0) au_c = au_c + 1;
 	if (au_c == 10730769) $display("[tb] console sound: %0d samples a second", au_n * 4);
 end
+// FXDUMP: the Super FX test cartridge's RAM at the end of each 100 ms
+`ifdef FXDUMP
+integer fxc = 0;
+function [7:0] fxb(input [21:0] a); reg [15:0] w; begin w = mem[a[21:1]]; fxb = a[0] ? w[15:8] : w[7:0]; end endfunction
+integer fxt = 0; reg [7:0] fxo = 0; reg fxa = 0; reg [31:0] fxv = 0;
+always @(posedge clk_snes) begin
+	if (core.gsumap.gsu.en) begin
+		if (core.gsumap.gsu.opcode == 8'h02) fxa <= 1;
+		fxo <= core.gsumap.gsu.opcode;
+		if (fxa && fxt < 60 && (fxo != core.gsumap.gsu.opcode || core.gsumap.gsu.cache_valid != fxv)) begin
+			fxv <= core.gsumap.gsu.cache_valid;
+			fxt <= fxt + 1;
+			$display("[gsu] op %h data %h  r15 %h r12 %h r13 %h r1 %h  cbr %h cache_run %b valid %h pos %h q_a %h code_in_rom %b romst %0d", core.gsumap.gsu.opcode, core.gsumap.gsu.opdata,
+				core.gsumap.gsu.r[15:0], core.gsumap.gsu.r[63:48], core.gsumap.gsu.r[47:32], core.gsumap.gsu.r[239:224], core.gsumap.gsu.cbr, core.gsumap.gsu.cache_run, core.gsumap.gsu.cache_valid, core.gsumap.gsu.cache_pos, core.gsumap.gsu.bram_cache_q_a, core.gsumap.gsu.code_in_rom, core.gsumap.gsu.romst);
+		end
+	end
+end
+integer fxi, fxn;
+always @(posedge clk_sys) begin
+	if (fxc % 4292307 == 4292306) begin
+		fxn = 0; for (fxi = 0; fxi < 1024; fxi = fxi + 1) if (fxb(22'h3C0400 + fxi) != 8'hFF) fxn = fxn + 1;
+		$display("[fx] 0400: %h %h %h %h %h %h %h %h, %0d of 1024 bytes written; gsu rom_req %b ram_req %b rom_rdy %b ram_rdy %b", fxb(22'h3C0400), fxb(22'h3C0401), fxb(22'h3C0402), fxb(22'h3C0403), fxb(22'h3C0404), fxb(22'h3C0405), fxb(22'h3C0406), fxb(22'h3C0407), fxn, core.gsu_rom_req, core.gsu_ram_req, core.gsu_rom_rdy, core.gsu_ram_rdy);
+	end
+	fxc <= fxc + 1;
+	if (fxc % 4292307 == 4292306) $display("[fx] t=%0d 0100:%h %h %h %h %h 0106:%h %h 07FE:%h %h 2000:%h %h  type %h ramsz %h run %b turbo %b", fxc / 42923,
+		fxb(22'h3C0100), fxb(22'h3C0101), fxb(22'h3C0102), fxb(22'h3C0103), fxb(22'h3C0104), fxb(22'h3C0106), fxb(22'h3C0107), fxb(22'h3C07FE), fxb(22'h3C07FF), fxb(22'h3C2000), fxb(22'h3C2001),
+		core.cfg_m[7:0], core.cfg_m[15:12], core.cfg_m[16], core.cfg_m[30]);
+end
+`endif
 endmodule

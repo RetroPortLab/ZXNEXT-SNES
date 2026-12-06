@@ -587,7 +587,7 @@ GSUMap gsumap
 	.MAP_CTRL    (rom_type),
 	.ROM_MASK    (rom_mask),
 	.BSRAM_MASK  (ram_mask),
-	.TURBO       (1'b0),
+	.TURBO       (cfg_m[30]),      // 0.30: the Super FX at full speed whatever the game sets (cfg fx_turbo=1)
 	.FASTROM     (1'b1),
 	.ROM_RDY     (gsu_rom_rdy),
 	.RAM_RDY     (gsu_ram_rdy),
