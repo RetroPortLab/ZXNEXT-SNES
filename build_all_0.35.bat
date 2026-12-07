@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 rem SNESNext (KS3): builds the core in a fresh Vivado, then copies the
 rem bitstream to any Next SD card it finds (a drive with TBBLUE.FW), into
 rem \machines\snes (made if missing, with its core.cfg and core.nxi).
-rem This file is named for the version (build_all_0.34.bat now) and is renamed
+rem This file is named for the version (build_all_0.35.bat now) and is renamed
 rem with every one.
 rem It also makes a release named after the version in fw\main.c:
 rem release\SNESNext_0.26\ (the files as they go on the SD card) and

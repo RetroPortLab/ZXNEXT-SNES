@@ -197,7 +197,8 @@ To remap a button, move to its line and press Enter or fire, then press the
 pad button you want for it (on either port; any key cancels). Left and right
 on the line step through the choices instead.
 
-A first start with no settings file uses 480p and Auto region.
+A first start with no settings file uses 720p HDMI (the VGA connector is
+off: choose 480p in the menu for a VGA monitor) and Auto region.
 
 ## Controls
 

@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.34"
+#define VERSION "SNESNext 0.35"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -54,7 +54,7 @@ static uint8_t aspect43 = 1;     // 720p: 4:3 (896 wide) instead of sharp (1024 
 static uint8_t hdmi_audio = 1;
 static uint8_t vga_mode;         // VGA connector: 0 as the Next is set up, 1 31 kHz, 2 15 kHz RGB
 static int8_t  next_rgb = -1;    // /machines/next/config.ini scandoubler=0: RGB (SCART)
-static uint8_t hdmi720;          // HDMI as 1280x720p 60 Hz instead of 720x480p (VGA then off)
+static uint8_t hdmi720 = 1;      // (0.34: 720p on a new install) HDMI as 1280x720p 60 Hz instead of 720x480p (VGA then off)
 static uint8_t autoload = 1;
 static uint8_t fx_turbo;         // the Super FX at 21 MHz always, with no waits in its multiplier
 static uint8_t ntsc_short;       // NTSC frames as a real console's (one line 4 clocks short every second frame)
