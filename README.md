@@ -3,7 +3,7 @@
 NEXTSNES turns a ZX Spectrum Next KS3 (board Issue 5) into a Super Nintendo.
 It runs as a core of its own, started from the Next's "Select Core" screen,
 with its own on-screen menu for choosing games and settings. It is a port of
-MiSTer's SNES core (by srg320) to the Next, by Mike Cottrell (Retro Port Lab).
+MiSTer's SNES core (by srg320) to the Next, by Tyke (Retro Port Lab).
 
 ![NEXTSNES](assets/core_snes.png)
 
@@ -303,7 +303,7 @@ You only need this to change the core. It needs a Windows PC with AMD Vivado
 
 Double-click `build_all_<version>.bat`. It finds Vivado, builds the core,
 copies it to any Next SD card it sees, and makes a `release` folder with the
-files laid out as they go on the card, plus a zip. Or, in the Vivado Tcl
+files laid out as they go on the card, plus `release\ZXNEXT-SNES v<version>.zip`. Or, in the Vivado Tcl
 Shell:
 
 ```

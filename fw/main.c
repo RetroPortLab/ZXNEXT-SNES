@@ -11,7 +11,7 @@
 #include "fatfs/ff.h"
 #include "flash.h"
 
-#define VERSION "SNESNext 0.35"
+#define VERSION "SNESNext 0.36"
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -838,9 +838,11 @@ static void draw_title(const char *page)
 {
 	char line[40];
 	snprintf_(line, sizeof(line), " %s", page ? page : VERSION);
+	// (0.36: the main page credits the porter; the others name the machine)
+	const char *r = page ? MACHINE : "by Tyke";
 	int n = strlen(line);
-	while (n < OSD_COLS - 15) line[n++] = ' ';
-	strlcpy_(line + n, MACHINE, sizeof(line) - n);
+	while (n < OSD_COLS - 1 - (int)strlen(r)) line[n++] = ' ';
+	strlcpy_(line + n, r, sizeof(line) - n);
 	osd_print(0, line, 0);
 	osd_style(0, ST_TITLE);
 }

@@ -3,11 +3,11 @@ setlocal enabledelayedexpansion
 rem SNESNext (KS3): builds the core in a fresh Vivado, then copies the
 rem bitstream to any Next SD card it finds (a drive with TBBLUE.FW), into
 rem \machines\snes (made if missing, with its core.cfg and core.nxi).
-rem This file is named for the version (build_all_0.35.bat now) and is renamed
+rem This file is named for the version (build_all_0.36.bat now) and is renamed
 rem with every one.
 rem It also makes a release named after the version in fw\main.c:
 rem release\SNESNext_0.26\ (the files as they go on the SD card) and
-rem release\SNESNext_0.26.zip.
+rem release\ZXNEXT-SNES v0.36.zip.
 rem Made by Claude for Mike's Retro Port Lab builds.
 cd /d "%~dp0vivado"
 
@@ -29,7 +29,11 @@ set REL=
 for /f tokens^=2^ delims^=^" %%V in ('findstr /c:"#define VERSION " "..\fw\main.c"') do set "REL=%%V"
 if not defined REL set "REL=SNESNext"
 set "REL=!REL: =_!"
-echo Release: !REL!
+rem the zip: ZXNEXT-SNES v<version>.zip ("SNESNext_0.36" -> ZXNEXT-SNES v0.36.zip)
+set ZIP=
+for /f "tokens=2 delims=_" %%V in ("!REL!") do set "ZIP=ZXNEXT-SNES v%%V.zip"
+if not defined ZIP set "ZIP=ZXNEXT-SNES.zip"
+echo Release: !REL!  (!ZIP!)
 set FAILED=
 
 echo.
@@ -48,8 +52,8 @@ if exist "build\snesnext.bit" (
 	copy /y "..\sdcard\machines\snes\core.nxi" "..\release\!REL!\machines\snes\" >nul
 	copy /y "..\sdcard\snes\readme.txt" "..\release\!REL!\snes\" >nul
 	copy /y "..\README.md" "..\release\!REL!\" >nul
-	if exist "..\release\!REL!.zip" del "..\release\!REL!.zip"
-	powershell -NoProfile -Command "Compress-Archive -Path '..\release\!REL!\*' -DestinationPath '..\release\!REL!.zip' -Force" && echo   release\!REL!.zip
+	if exist "..\release\!ZIP!" del "..\release\!ZIP!"
+	powershell -NoProfile -Command "Compress-Archive -Path '..\release\!REL!\*' -DestinationPath '..\release\!ZIP!' -Force" && echo   release\!ZIP!
 )
 
 echo.
