@@ -21,7 +21,7 @@ file mkdir $out
 # ---- the Next's cores screen shows the name in core.cfg: keep the firmware
 # version (fw/main.c) on the end of it
 set fh [open $root/fw/main.c r]; set fwsrc [read $fh]; close $fh
-if {[regexp {#define VERSION "SNESNext ([0-9.]+)"} $fwsrc -> fwver]} {
+if {[regexp {#define VERSION "NEXTSNES ([0-9.]+)"} $fwsrc -> fwver]} {
 	set cfgfile $root/sdcard/machines/snes/core.cfg
 	set fh [open $cfgfile r]; fconfigure $fh -translation binary; set cfgtxt [read $fh]; close $fh
 	if {[regexp -line {^name=([^\r\n]*)} $cfgtxt -> corename]} {

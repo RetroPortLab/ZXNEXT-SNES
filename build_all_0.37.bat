@@ -1,13 +1,13 @@
 @echo off
 setlocal enabledelayedexpansion
-rem SNESNext (KS3): builds the core in a fresh Vivado, then copies the
+rem NEXTSNES (KS3): builds the core in a fresh Vivado, then copies the
 rem bitstream to any Next SD card it finds (a drive with TBBLUE.FW), into
 rem \machines\snes (made if missing, with its core.cfg and core.nxi).
 rem This file is named for the version (build_all_0.36.bat now) and is renamed
 rem with every one.
 rem It also makes a release named after the version in fw\main.c:
-rem release\SNESNext_0.26\ (the files as they go on the SD card) and
-rem release\ZXNEXT-SNES v0.36.zip.
+rem release\NEXTSNES_0.26\ (the files as they go on the SD card) and
+rem release\ZXNEXT-SNES v0.37.zip.
 rem Made by Claude for Mike's Retro Port Lab builds.
 cd /d "%~dp0vivado"
 
@@ -24,12 +24,12 @@ if not defined VIV (
 )
 echo Vivado: !VIV!
 
-rem ---- the release name: VERSION in fw\main.c ("SNESNext 0.26" -> SNESNext_0.26)
+rem ---- the release name: VERSION in fw\main.c ("NEXTSNES 0.26" -> NEXTSNES_0.26)
 set REL=
 for /f tokens^=2^ delims^=^" %%V in ('findstr /c:"#define VERSION " "..\fw\main.c"') do set "REL=%%V"
-if not defined REL set "REL=SNESNext"
+if not defined REL set "REL=NEXTSNES"
 set "REL=!REL: =_!"
-rem the zip: ZXNEXT-SNES v<version>.zip ("SNESNext_0.36" -> ZXNEXT-SNES v0.36.zip)
+rem the zip: ZXNEXT-SNES v<version>.zip ("NEXTSNES_0.37" -> ZXNEXT-SNES v0.37.zip)
 set ZIP=
 for /f "tokens=2 delims=_" %%V in ("!REL!") do set "ZIP=ZXNEXT-SNES v%%V.zip"
 if not defined ZIP set "ZIP=ZXNEXT-SNES.zip"
