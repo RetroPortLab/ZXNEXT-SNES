@@ -261,4 +261,30 @@ always @(posedge clk_sys) begin
 		core.cfg_m[7:0], core.cfg_m[15:12], core.cfg_m[16], core.cfg_m[30]);
 end
 `endif
+// EDGE: the half-dots written for picture line 100 of one frame, around both ends
+`ifdef EDGE
+integer eg_n = 0, eg_i;
+always @(posedge clk_snes) begin
+	if (video.hde_in & ~video.hde_d) begin
+		eg_n = eg_n + 1;
+		if (eg_n == 8000 || eg_n == 10000) begin
+			$write("[edge] line %0d buffer %0d:", eg_n, video.lin - 2'd2);
+			for (eg_i = 0; eg_i < 4; eg_i = eg_i + 1) $write(" %h", video.lbuf[{video.lin - 2'd2, eg_i[8:0]}]);
+			$write(" ...");
+			for (eg_i = 504; eg_i < 512; eg_i = eg_i + 1) $write(" %h", video.lbuf[{video.lin - 2'd2, eg_i[8:0]}]);
+			$display("  (xin reached %0d)", video.xin);
+		end
+	end
+end
+`endif
+`ifdef EDGE
+integer e15 = -1;
+always @(posedge clk_snes) begin
+	if ((video.hde_in ^ video.hde_d) && (eg_n == 9000 || eg_n == 9001)) e15 = 0;
+	if (e15 >= 0 && e15 < 14) begin
+		$display("[e15] n%0d %0d hde %b dot %b r_in %h %h %h pix_hold %h xin %0d", eg_n, e15, video.hde_in, video.dotclk, video.r_in[7:3], video.g_in[7:3], video.b_in[7:3], video.pix_hold, video.xin);
+		e15 = e15 + 1;
+	end
+end
+`endif
 endmodule

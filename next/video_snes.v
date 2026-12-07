@@ -90,17 +90,27 @@ reg         fld_prev = 0, fld_cur = 0, v224_l = 0, ilace_l = 0;
 reg         first = 1;
 reg  [14:0] main_c = 0;
 reg  [14:0] pix_hold = 0;        // the colour shown now (main screen in low resolution), for 15 kHz
+// (0.34) the 15 kHz picture's blanking, three clocks behind HDE: a dot's
+// main-screen half comes two clocks after HDE rises and pix_hold takes it a
+// clock later.  Until 0.33 the blanking was HDE itself, so every 15 kHz line
+// began with three clocks of the colour pix_hold still held from the line
+// before (its last column) and the picture sat most of a dot to the right.
+reg   [2:0] blank15_d = 3'b111;
 wire [31:0] fl_n = ({12'd0, fclk} + 32'd682) * 32'd3075;
 always @(posedge clk_snes) begin
 	dot_d <= dotclk;
 	if (!dotclk || hires_in) pix_hold <= {r_in[7:3], g_in[7:3], b_in[7:3]};
+	blank15_d <= {blank15_d[1:0], ~(hde_in & vde_in)};
 	hde_d <= hde_in;
 	vde_d <= vde_in;
 	hs_d  <= hs_in;
 	fclk  <= fclk + 1'd1;
 	if (hs_in & ~hs_d) flines <= flines + 1'd1;
 	if (hde_in & ~hde_d) begin xin <= 0; lin <= lin + 1'd1; end
-	else if ((dot_d ^ dotclk) && hde_in && xin != 10'd512) begin
+	// (0.34: hde_d too, for the half-dot on the clock HDE falls: the second
+	// half of the line's last dot, which until 0.33 was never written and
+	// showed as a sliver of black, or of an old line, at the right edge)
+	else if ((dot_d ^ dotclk) && (hde_in || hde_d) && xin != 10'd512) begin
 		// each dot is two halves: the main screen (DOTCLK low) then the sub
 		// screen, which is only a picture of its own in hires
 		if (!dotclk) main_c <= {r_in[7:3], g_in[7:3], b_in[7:3]};
@@ -352,7 +362,7 @@ reg   [8:0] v15 = 0;
 always @(posedge clk_pix) begin
 	sel15 <= rgb15k;
 	p15_s <= pix_hold;
-	c15_s <= {~(hde_in & vde_in), hs_in, vs_in};
+	c15_s <= {blank15_d[2], hs_in, vs_in};
 	// black outside the picture: a TV takes its black level from the back
 	// porch, so colour there darkens everything
 	// no SNES picture (no game loaded yet): a 15 kHz frame of our own, so
