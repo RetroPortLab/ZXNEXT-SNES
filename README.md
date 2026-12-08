@@ -9,7 +9,7 @@ MiSTer's SNES core (by srg320) to the Next, by Tyke (Retro Port Lab).
 
 ## What's new in 0.37
 
-- **A new name:** SNESNext is now NEXTSNES. Your settings carry over.
+
 - **Super FX turbo:** a menu option for a smoother frame rate in Star Fox,
   Stunt Race FX and the other Super FX games.
 - **New menu pages:** Picture and Sound have their own pages, next to
