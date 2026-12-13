@@ -29,16 +29,27 @@ endmodule
 module sigma_delta2
 (
 	input         clk,
+	input         ce,       // (0.38) one step per ce
 	input  [15:0] din,      // signed
 	output reg    dout = 0
 );
 localparam signed [22:0] Q = 23'sd40960;
+// (0.38) a little noise (+-1/40 Q, white, well above the audio band once
+// shaped) mixed in, which breaks up the patterns a steady or silent input
+// would otherwise settle into: until 0.37 those were heard on the jack as
+// hiss and whine in quiet passages.  The loop also steps at clk / 4 now
+// (10.7 MHz, still 260 x the audio band): every change of the output pin
+// costs a slightly different amount of charge on its rising and falling
+// edges, and near silence the output changed on almost every clock.
+reg  [15:0] lfsr = 16'hACE1;
+wire signed [22:0] dith = $signed({{12{lfsr[10]}}, lfsr[10:0]});
 // (for an input inside 16 bits the error stays under 9 Q, so e1 and e2 need
 // no clamping: 21 bits hold 25 Q)
 reg  signed [22:0] e1 = 0, e2 = 0;
-wire signed [22:0] v = $signed({{7{din[15]}}, din}) + (e1 <<< 1) - e2;
+wire signed [22:0] v = $signed({{7{din[15]}}, din}) + (e1 <<< 1) - e2 + dith;
 wire               y = ~v[22];
-always @(posedge clk) begin
+always @(posedge clk) if (ce) begin
+	lfsr <= {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
 	dout <= y;
 	e2   <= e1;
 	e1   <= y ? v - Q : v + Q;

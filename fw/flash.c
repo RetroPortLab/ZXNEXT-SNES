@@ -6,8 +6,7 @@
 //
 // What is written, and where:
 //   - only in this core's own slot: the slot is found by looking for the
-//     core's bitstream (compared with /machines/snes/core3.bit) at the slot
-//     starts, and the data goes in its last 256 KB, with a 4 KB sector
+//     core's bitstream (compared with /machines/snes/core3.bit on either card), and the data goes in its last 256 KB, with a 4 KB sector
 //     before it holding a mark;
 //   - only if that area is past the end of the bitstream, and either blank
 //     (all FF) or carrying the mark (ours already);
@@ -29,7 +28,6 @@
 #define SLOT       0x220000u       // a core slot (2176 KB); this core's own is found, not assumed
 #define FLOOR      0x01100000u     // slot 8: nothing is written below it
 #define FL_SIZE    0x02000000u
-#define CORE_BIT   "/machines/snes/core3.bit"
 static const char mark[16] = "SNESNext ROM end";
 
 #define buf   (scratch + 1024)     // 512 bytes
@@ -119,32 +117,50 @@ int flash_rom_tail(FIL *f, uint32_t len, const char **why, void (*progress)(cons
 	if (id != (uint8_t)(0xC2 + 0x20 + 0x19)) return 0;
 
 	if (!data) {
-		// this core's slot: the one whose bitstream is core3.bit's
+		// (0.38) Every core in the flash: a bitstream's sync word near the
+		// start of a 64 KB block above the floor.  Until 0.37 only the starts
+		// of 2176 KB slots counted, which is a guess at the Next's layout:
+		// a core the Next put anywhere else was never found ("reinstall the
+		// core first", with the right core installed).
+		uint32_t *cores = (uint32_t *)(scratch + 1536);   // (16 of them; buf is below)
+		int nc = 0;
+		for (uint32_t a = FLOOR; a < FL_SIZE && nc < 16; a += 0x10000) {
+			fl_read(a, buf, 512);
+			int k = find_sync(buf, 512);
+			if (k >= 0) cores[nc++] = a + k;
+		}
+		// this core's: the one whose bitstream is core3.bit's, as either
+		// card has it (0.38: until 0.37 only the card with /snes was looked at)
 		FIL c;
+		uint32_t at = 0, end = 0, lim = FL_SIZE;
 		*why = "4 MB: no /machines/snes/core3.bit";
-		if (f_open(&c, CORE_BIT, FA_READ) != FR_OK) return 0;
-		f_read(&c, buf, 512, &n);
-		int fs = find_sync(buf, n);
-		uint32_t blen = f_size(&c) - fs;
-		if (fs >= 0) { f_lseek(&c, fs + 0x40000); f_read(&c, buf + 256, 256, &n); }
-		f_close(&c);
-		*why = "4 MB: reinstall the core first";      // (core3.bit is not what is in the flash)
-		if (fs < 0 || n != 256) return 0;
-		uint32_t at = 0, end = 0;
-		for (uint32_t s = FLOOR; s + SLOT <= FL_SIZE && !at; s += SLOT)
-			for (uint32_t o = 0; o < 0x1000 && !at; o += 252) {      // (252: a sync word across two reads is still found)
-				fl_read(s + o, buf, 256);
-				int k = find_sync(buf, 256);
-				if (k < 0) continue;
-				end = s + o + k + blen;
-				fl_read(s + o + k + 0x40000, buf, 256);
-				if (!memcmp(buf, buf + 256, 256)) at = s;
-				break;
+		for (int card = 0; card < 2 && !at; card++) {
+			if (f_open(&c, card ? "1:/machines/snes/core3.bit" : "0:/machines/snes/core3.bit", FA_READ) != FR_OK) continue;
+			f_read(&c, buf, 512, &n);
+			int fs = find_sync(buf, n);
+			uint32_t blen = f_size(&c) - fs;
+			if (fs >= 0) { f_lseek(&c, fs + 0x40000); f_read(&c, buf + 256, 256, &n); }
+			f_close(&c);
+			char *msg = (char *)(scratch + 1600);
+			snprintf_(msg, 40, "4 MB: core not in flash (%d cores)", nc);
+			*why = msg;
+			if (fs < 0 || n != 256) continue;
+			for (int i = 0; i < nc && !at; i++) {
+				fl_read(cores[i] + 0x40000, buf, 256);
+				if (memcmp(buf, buf + 256, 256)) continue;
+				at = cores[i] & ~0xFFFFu;
+				end = cores[i] + blen;
+				if (i + 1 < nc) lim = cores[i + 1] & ~0xFFFFu;   // (the next core)
 			}
+		}
 		if (!at) return 0;
+		// the data at the end of this core's 2176 KB slot, or before the next
+		// core if that is nearer (the same place as until 0.37, where the
+		// slots are where they were thought to be)
+		if (lim > at + SLOT) lim = at + SLOT;
 		*why = "4 MB: no room left in the flash";
-		if (((end + 0xFFF) & ~0xFFFu) > at + SLOT - ROM_FLASH - 0x1000) return 0;
-		data = at + SLOT - ROM_FLASH;
+		if (((end + 0xFFF) & ~0xFFFu) > lim - ROM_FLASH - 0x1000) return 0;
+		data = lim - ROM_FLASH;
 	}
 
 	uint32_t want = sum_of(f, 0, len);

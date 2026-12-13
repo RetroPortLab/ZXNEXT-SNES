@@ -7,7 +7,7 @@ rem This file is named for the version (build_all_0.36.bat now) and is renamed
 rem with every one.
 rem It also makes a release named after the version in fw\main.c:
 rem release\NEXTSNES_0.26\ (the files as they go on the SD card) and
-rem release\ZXNEXT-SNES v0.37.zip.
+rem release\ZXNEXT-SNES v0.38.zip.
 rem Made by Claude for Mike's Retro Port Lab builds.
 cd /d "%~dp0vivado"
 
@@ -29,7 +29,7 @@ set REL=
 for /f tokens^=2^ delims^=^" %%V in ('findstr /c:"#define VERSION " "..\fw\main.c"') do set "REL=%%V"
 if not defined REL set "REL=NEXTSNES"
 set "REL=!REL: =_!"
-rem the zip: ZXNEXT-SNES v<version>.zip ("NEXTSNES_0.37" -> ZXNEXT-SNES v0.37.zip)
+rem the zip: ZXNEXT-SNES v<version>.zip ("NEXTSNES_0.38" -> ZXNEXT-SNES v0.38.zip)
 set ZIP=
 for /f "tokens=2 delims=_" %%V in ("!REL!") do set "ZIP=ZXNEXT-SNES v%%V.zip"
 if not defined ZIP set "ZIP=ZXNEXT-SNES.zip"

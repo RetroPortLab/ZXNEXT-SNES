@@ -7,8 +7,13 @@ MiSTer's SNES core (by srg320) to the Next, by Tyke (Retro Port Lab).
 
 ![NEXTSNES](assets/core_snes.png)
 
-## What's new in 0.37
+## What's new in 0.38
 
+- **4 MB games fixed:** 4 MB games work again (0.37 said "reinstall the core
+  first" even with the core installed).
+- **Quieter audio jack:** less hiss and noise when the game is quiet.
+
+### New in 0.37
 
 - **Super FX turbo:** a menu option for a smoother frame rate in Star Fox,
   Stunt Race FX and the other Super FX games.
@@ -28,7 +33,7 @@ MiSTer's SNES core (by srg320) to the Next, by Tyke (Retro Port Lab).
 
 ## Contents
 
-- [What's new in 0.37](#whats-new-in-037)
+- [What's new in 0.38](#whats-new-in-038)
 - [What it does](#what-it-does)
 - [What you need](#what-you-need)
 - [Installing](#installing)

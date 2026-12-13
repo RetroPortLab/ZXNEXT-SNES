@@ -1065,7 +1065,10 @@ always @(posedge clk_sys) begin
 	else aacc <= aacc + 16'd13;
 end
 
-sigma_delta2 dac_l (.clk(clk_sys), .din(pcm_l), .dout(audio_l));
-sigma_delta2 dac_r (.clk(clk_sys), .din(pcm_r), .dout(audio_r));
+// (0.38) the jack's modulators step at clk_sys / 4
+reg [1:0] dac_div = 0;
+always @(posedge clk_sys) dac_div <= dac_div + 2'd1;
+sigma_delta2 dac_l (.clk(clk_sys), .ce(dac_div == 0), .din(pcm_l), .dout(audio_l));
+sigma_delta2 dac_r (.clk(clk_sys), .ce(dac_div == 0), .din(pcm_r), .dout(audio_r));
 
 endmodule
