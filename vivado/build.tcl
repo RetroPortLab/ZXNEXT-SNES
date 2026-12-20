@@ -82,13 +82,17 @@ read_xdc $root/vivado/snesnext_ks3.xdc
 cd $out
 
 # ---- synthesis
-synth_design -top snesnext_top -part $part -flatten_hierarchy rebuilt -directive Default -verilog_define FW_BANKED
+# (0.39: area-first; with the picture position the default settings need
+# 21,027 LUTs of 20,800)
+synth_design -top snesnext_top -part $part -flatten_hierarchy rebuilt -directive AreaOptimized_medium -verilog_define FW_BANKED
 write_checkpoint -force $out/post_synth.dcp
 report_utilization -file $out/utilization_synth.rpt
 # (per module too, so a design that won't place can still be read)
 report_utilization -hierarchical -hierarchical_depth 4 -file $out/utilization_synth_hier.rpt
 
 # ---- implementation
+# (0.39: opt_design -directive ExploreArea stops in Vivado 2026.2 with
+# "Param logicopt.resynthRevisedRead is not registered": left at its default)
 opt_design
 place_design
 phys_opt_design
