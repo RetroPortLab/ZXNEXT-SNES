@@ -4,18 +4,30 @@ CC      := clang
 LD      := ld.lld
 OBJCOPY := llvm-objcopy
 TARGET  := --target=riscv32-unknown-elf -march=rv32imc -mabi=ilp32
-CFLAGS  := $(TARGET) -Oz -ffreestanding -fno-common -fno-strict-aliasing -ffunction-sections -fdata-sections \
-           $(EXTRA) -Wall -Wno-unused-function -Wno-initializer-overrides -Wno-empty-body -I. -Ifatfs -Iinclude
+CFLAGS  = $(TARGET) -Oz -ffreestanding -fno-common -fno-strict-aliasing -ffunction-sections -fdata-sections \
+           $(SR) $(EXTRA) -Wall -Wno-unused-function -Wno-initializer-overrides -Wno-empty-body -I. -Ifatfs -Iinclude -I$(B)
 SRCS    := main.c lib.c sd.c flash.c osd.c input.c fatfs/ff.c fatfs/ffunicode.c
 B       ?= build
 # 40 KB in 10 block RAMs of 1K x 32 (fw_a.hex ... fw_j.hex)
 FWWORDS := 10240
 LDS     := link.ld
-OBJS    := $(patsubst %.c,$(B)/%.o,$(SRCS)) $(B)/start.o
+OBJS    := $(patsubst %.c,$(B)/%.o,$(SRCS)) $(B)/start.o $(B)/saverestore.o
+# (0.39) registers saved and restored by shared helpers (saverestore.S)
+# instead of each function's own code: about 1.3 KB smaller, which keeps the
+# stack's 1.4 KB with the picture position added.  Not sd.c: its block reads
+# carry the MSU-1 stream, and stay exactly as they were.
+SR      := -msave-restore
+$(B)/sd.o: SR :=
 
 all: $(B)/fw.hex
 
-$(B)/%.o: %.c $(wildcard *.h fatfs/*.h)
+# (0.39) the version comes from ../VERSION, the one place it is written; the
+# build (vivado/build.tcl) puts the same number in the .bit header and core.cfg
+$(B)/version.h: ../VERSION
+	@mkdir -p $(B)
+	printf '#define CORE_VERSION "%s"\n' "$$(tr -d ' \r\n' < ../VERSION)" > $@
+
+$(B)/%.o: %.c $(wildcard *.h fatfs/*.h) $(B)/version.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -26,6 +38,10 @@ $(B)/lib.o: $(B)/%.o: %.c $(wildcard *.h)
 	$(CC) $(CFLAGS) -Os -c $< -o $@
 
 $(B)/start.o: start.S
+	@mkdir -p $(B)
+	$(CC) $(TARGET) -c $< -o $@
+
+$(B)/saverestore.o: saverestore.S
 	@mkdir -p $(B)
 	$(CC) $(TARGET) -c $< -o $@
 

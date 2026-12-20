@@ -111,6 +111,7 @@ module snesnext_core #(
 	output        pal,
 	output  [7:0] misc,
 	output [15:0] video_cfg,
+	output [27:0] pos_cfg,       // (0.39) the picture's position (register 0x32)
 	input  [31:0] vid_dbg1,
 	input  [31:0] vid_dbg2
 );
@@ -226,6 +227,7 @@ host_soc #(
 	.joy_raw      ({ext_r[5], ext_l[5], ext_r[4:0], joy_r, ext_l[4:0], joy_l}),
 	.joy_mask     (kpad),
 	.video_cfg    (video_cfg),
+	.pos_cfg      (pos_cfg),
 	.core_cfg     (core_cfg),
 	.pad_map      (pad_map),
 	.audio_cfg    (audio_cfg),

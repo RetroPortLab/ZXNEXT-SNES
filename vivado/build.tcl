@@ -18,20 +18,24 @@ set name snesnext
 puts "SNESNext: SNES build"
 file mkdir $out
 
-# ---- the Next's cores screen shows the name in core.cfg: keep the firmware
-# version (fw/main.c) on the end of it
-set fh [open $root/fw/main.c r]; set fwsrc [read $fh]; close $fh
-if {[regexp {#define VERSION "NEXTSNES ([0-9.]+)"} $fwsrc -> fwver]} {
-	set cfgfile $root/sdcard/machines/snes/core.cfg
-	set fh [open $cfgfile r]; fconfigure $fh -translation binary; set cfgtxt [read $fh]; close $fh
-	if {[regexp -line {^name=([^\r\n]*)} $cfgtxt -> corename]} {
-		regsub {\s+[0-9]+(\.[0-9]+)+\s*$} $corename "" corename
-		regsub -line {^name=[^\r\n]*} $cfgtxt "name=$corename $fwver" newtxt
-		if {$newtxt ne $cfgtxt} {
-			set fh [open $cfgfile w]; fconfigure $fh -translation binary; puts -nonewline $fh $newtxt; close $fh
-		}
-		puts "core.cfg: name=$corename $fwver"
+# ---- (0.39) the version: one line in ../VERSION, and from there into the
+# .bit header (the UserID, which TBBLUE.FW 1.48 reads to offer updates), the
+# core.cfg name and the release; the firmware must carry the same one.  The
+# shared Tcl is in NextCores/tools_misc/corever.
+source [file normalize $root/../../tools_misc/corever/make_version.tcl]
+set fwver [nextcore_version $root]
+
+# ---- the Next's cores screen shows the name in core.cfg: keep the version
+# on the end of it
+set cfgfile $root/sdcard/machines/snes/core.cfg
+set fh [open $cfgfile r]; fconfigure $fh -translation binary; set cfgtxt [read $fh]; close $fh
+if {[regexp -line {^name=([^\r\n]*)} $cfgtxt -> corename]} {
+	regsub {\s+[0-9]+(\.[0-9]+)+\s*$} $corename "" corename
+	regsub -line {^name=[^\r\n]*} $cfgtxt "name=$corename $fwver" newtxt
+	if {$newtxt ne $cfgtxt} {
+		set fh [open $cfgfile w]; fconfigure $fh -translation binary; puts -nonewline $fh $newtxt; close $fh
 	}
+	puts "core.cfg: name=$corename $fwver"
 }
 
 # ---- sources: the SNES and the Super FX (VHDL, from MiSTer's SNES by srg320;
@@ -68,6 +72,7 @@ if {[file exists $root/fw/build/fw_a.hex] && [file mtime $root/fw/build/fw_a.hex
 	set fwdir $root/fw/build
 }
 puts "firmware: $fwdir/fw_*.hex"
+nextcore_check_fw [glob $fwdir/fw_?.hex] "NEXTSNES $fwver"
 set mems [list]
 foreach f [glob $fwdir/fw_?.hex] { file copy -force $f $out/; lappend mems $out/[file tail $f] }
 read_mem $mems
@@ -98,8 +103,10 @@ set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 puts "SNESNext: worst setup slack $wns ns"
 if {$wns < 0} { puts "WARNING: timing not met, see build/timing.rpt" }
 
-# ---- bitstream
+# ---- bitstream (0.39: the version in the header's UserID; build/version.txt
+# for build_all's check)
 set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
+nextcore_set_userid $fwver $out
 write_bitstream -force $out/$name.bit
 puts "SNESNext: wrote $out/$name.bit"
 close_design -quiet

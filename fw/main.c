@@ -10,8 +10,9 @@
 #include "input.h"
 #include "fatfs/ff.h"
 #include "flash.h"
+#include "version.h"     // CORE_VERSION, made by the Makefile from ../VERSION (0.39)
 
-#define VERSION "NEXTSNES 0.38"
+#define VERSION "NEXTSNES " CORE_VERSION
 #define MACHINE "Super Nintendo"
 
 #define CORE_CFG    REG(0x1C)
@@ -19,6 +20,7 @@
 #define VID_DBG2    REG(0x1E)   // {output line at the frame lock [20:11], output lines per lock [10:0]}
 #define KEY_PAD     REG(0x19)   // keyboard pad 1 (12 bits, MiSTer order)
 #define SAVE_DIRTY  REG(0x28)   // [0] the console wrote save RAM since the last read
+#define POS_CFG     REG(0x32)   // (0.39) the picture's position, 7 bits each (two's complement): HDMI x, y, RGB x, y
 #define PAD_MAP     REG(0x29)   // 3 bits per SNES button (A B X Y L R Select Start): the pad button it takes
 // core_cfg bits (see next/snesnext_core.v)
 #define CC_RUN      (1u << 16)
@@ -62,6 +64,9 @@ static uint8_t lowpass;          // sound: 0 as it comes, 1 a 13 kHz low-pass, 2
 static uint8_t msu_level;        // an MSU-1 track at 100, 75, 50 or 25 % of the level the game sets
 static uint8_t stereo;           // 0 stereo, 1 mono, 2 left and right swapped
 static uint8_t autofire;         // 0 off, 1..6 SNES A B X Y L R fires by itself while held
+// (0.39, as NEXT7800 / NEXTAtari800) the picture's position, -50..+50 each,
+// kept as 0..100 (50: the middle): HDMI left-right, up-down, RGB left-right, up-down
+static uint8_t pos[4] = { 50, 50, 50, 50 };
 // the pad button each SNES button takes (both ports), in SNES order A B X Y
 // L R Select Start; pad buttons 0 B (fire 1), 1 C (fire 2), 2 A, 3 X, 4 Y,
 // 5 Z, 6 Start, 7 Mode
@@ -100,7 +105,7 @@ static const char *const hd_names[2] = { "480p", "720p (VGA off)" };
 static const char *const vga_names[3] = { "", "31 kHz", "15 kHz RGB" };
 static const char *const yes_names[2] = { "no", "yes" };
 enum { O_MDPAD, O_SWAP, O_AUTOFIRE, O_F256, O_ASPECT, O_BLEND, O_SCAN, O_HDMIA, O_LOWPASS, O_MSUVOL, O_STEREO,
-       O_REGION, O_FXT, O_TIMING, O_VGA, O_AUTO, O_SHORT, N_OPT };
+       O_REGION, O_FXT, O_TIMING, O_VGA, O_AUTO, O_SHORT, O_HX, O_HY, O_RX, O_RY, N_OPT };
 static const opt_t opts[N_OPT] = {
 	{ "Mega Drive pads", "mdpads",          &mdpad,      0,            2, A_CORE,    IC_JOYSTICK },
 	{ "Player 1",        "joyswap",         &joyswap,    0,            2, A_CORE,    IC_JOYSTICK },   // (drawn as a port)
@@ -119,6 +124,11 @@ static const opt_t opts[N_OPT] = {
 	{ "VGA",             0,                 &vga_mode,   vga_names,    3, A_VIDEO,   IC_VIDEO },
 	{ "Start last game", "autoload",        &autoload,   yes_names,    2, 0,         IC_KICK },
 	{ 0,                 "ntsc_short_line", &ntsc_short, 0,            2, A_CORE,    0 },             // (no menu line)
+	// (0.39) the position: 101 steps, shown as -50..+50 (the same keys as NEXT7800 and NEXTAtari800)
+	{ "HDMI left-right", "hdmi_left_right", &pos[0],    0,          101, A_VIDEO,   IC_VIDEO },
+	{ "HDMI up-down",    "hdmi_up_down",    &pos[1],    0,          101, A_VIDEO,   IC_VIDEO },
+	{ "RGB left-right",  "rgb_left_right",  &pos[2],    0,          101, A_VIDEO,   IC_VIDEO },
+	{ "RGB up-down",     "rgb_up_down",     &pos[3],    0,          101, A_VIDEO,   IC_VIDEO },
 };
 
 static uint32_t cfg_shadow;      // core_cfg
@@ -203,12 +213,16 @@ static __attribute__((noinline)) void cfg_load(void)
 }
 
 // ------------------------------------------------------------ core control
+static int video_rgb(void) { return vga_mode == 2 || (vga_mode == 0 && next_rgb == 1); }
 static void set_video(void)
 {
 	VIDEO = (scanlines & 3) | (force256 << 2) | (aspect43 << 3) | ((uint32_t)hdmi720 << 14);
-	int rgb = vga_mode == 2 || (vga_mode == 0 && next_rgb == 1);
+	int rgb = video_rgb();
 	MISC  = (hdmi_audio ? 0 : MISC_DVI) | (rgb ? MISC_RGB15K : 0);
 	AUDIO_CFG = (msu_level << 2) | (stereo << 4) | (lowpass << 6);
+	uint32_t p = 0;
+	for (int i = 0; i < 4; i++) p |= (uint32_t)((pos[i] - 50) & 0x7F) << (i * 7);
+	POS_CFG = p;
 }
 
 static void core_write(void)
@@ -809,7 +823,7 @@ enum { I_GAME = N_OPT, I_RESET, I_CTRL, I_PIC, I_SND, I_DEFAULT, I_BACK, I_BTN0,
 static const uint8_t pg_main[] = { I_GAME, I_RESET | RULE, I_CTRL, I_PIC, I_SND | RULE, O_REGION, O_FXT, O_TIMING, O_VGA | RULE, O_AUTO, I_BACK, I_END };
 static const uint8_t pg_ctrl[] = { O_MDPAD, O_SWAP, O_AUTOFIRE | RULE, I_BTN0, I_BTN0 + 1, I_BTN0 + 2, I_BTN0 + 3, I_BTN0 + 4, I_BTN0 + 5,
                                    I_BTN0 + 6, (I_BTN0 + 7) | RULE, I_DEFAULT, I_BACK, I_END };
-static const uint8_t pg_pic[]  = { O_F256, O_ASPECT, O_BLEND, O_SCAN | RULE, I_BACK, I_END };
+static const uint8_t pg_pic[]  = { O_F256, O_ASPECT, O_BLEND, O_SCAN | RULE, O_HX, O_HY, O_RX, O_RY | RULE, I_BACK, I_END };
 static const uint8_t pg_snd[]  = { O_HDMIA, O_LOWPASS, O_MSUVOL, O_STEREO | RULE, I_BACK, I_END };
 static const uint8_t *const pages[4] = { pg_main, pg_ctrl, pg_pic, pg_snd };
 static const char *const page_names[4] = { 0, "Controls", "Picture", "Sound" };
@@ -872,8 +886,16 @@ static void draw_menu(void)
 				if (x == O_SWAP) t = val ? "left port" : "right port";
 				if (x == O_REGION && !val) t = rom_pal ? "Auto: PAL" : "Auto: NTSC";
 				if (x == O_VGA && !val) t = next_rgb == 1 ? "as Next: RGB" : "as Next: 31 kHz";
+				char pv[6];
+				if (x >= O_HX) {   // (0.39) the position, -50..+50
+					int d = val - 50;
+					if (d) snprintf_(pv, sizeof(pv), "%c%d", d > 0 ? '+' : '-', d > 0 ? d : -d); else strcpy(pv, "0");
+					t = pv;
+				}
 				if (x == O_ASPECT && !hdmi720) { osd_item(l, o->icon, o->label, "4:3 (480p)", 0, 0); osd_style(l, ST_DIM); }
 				else osd_item(l, o->icon, o->label, t, sel, 1);
+				// (the RGB lines are dimmed unless the VGA connector gives 15 kHz RGB)
+				if ((x == O_RX || x == O_RY) && !sel && !video_rgb()) osd_style(l, ST_DIM);
 			}
 			else if (x == I_GAME) {
 				const char *g = rom_path[0] ? basename_(rom_path) : "none";
@@ -893,7 +915,7 @@ static void draw_menu(void)
 		if (menu_mode == M_MAIN && !sd_mounted) draw_footer("No SD card / FAT32", 1);
 		else if (menu_mode == M_MAIN && status_msg[0]) draw_footer(status_msg, 1);
 		else if (menu_mode == M_MAIN && !rom_loaded) draw_footer("Choose a game in /snes", 0);
-		else draw_footer(it >= I_BTN0 ? "\x1e \x1f change  Enter: listen" : it < N_OPT ? "\x1e \x1f change   Esc back" : "Enter select   Esc back", 0);
+		else draw_footer(it >= I_BTN0 ? "\x1e \x1f change  Enter: listen" : it >= O_HX && it < N_OPT ? "\x1e \x1f move  Enter: middle" : it < N_OPT ? "\x1e \x1f change   Esc back" : "Enter select   Esc back", 0);
 	}
 	else {
 		draw_title("Choose a game");
@@ -969,7 +991,9 @@ static __attribute__((noinline)) void menu_key(int k)
 		default:
 			if (it < N_OPT) {
 				const opt_t *o = &opts[it];
-				*o->var = (*o->var + (k == MK_LEFT ? o->n - 1 : 1)) % o->n;
+				// (0.39) the position stops at its ends, and Enter puts it back in the middle
+				if (it >= O_HX) *o->var = k == MK_ENTER ? 50 : k == MK_LEFT ? (*o->var ? *o->var - 1 : 0) : (*o->var < 100 ? *o->var + 1 : 100);
+				else *o->var = (*o->var + (k == MK_LEFT ? o->n - 1 : 1)) % o->n;
 				if (o->act & A_CORE)  core_write();
 				if (o->act & A_VIDEO) set_video();
 				if (o->act & A_PADS)  pad_map_write();

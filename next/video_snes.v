@@ -44,6 +44,12 @@ module video_snes
 
 	// options (any clock, quasi-static)
 	input   [1:0] scanlines,    // 0 off, 1 25 %, 2 50 %, 3 75 %
+	// (0.39, as NEXT7800 / NEXTAtari800) the picture's position, -50..+50 each
+	// (two's complement): [6:0] HDMI left-right (2 pixels a step at 480p, 3 at
+	// 720p), [13:7] HDMI up-down (SNES lines), [20:14] RGB left-right (4 clocks
+	// of 27 MHz), [27:21] RGB up-down (lines).  The HDMI ones move VGA's 31 kHz
+	// picture too: it is the same signal.
+	input  [27:0] pos,
 	input         dvi_mode,
 	input         aspect43,     // 720p: 896 pixels wide (4:3) instead of 1024 (sharp: 4 pixels a dot)
 	input         mode720,      // HDMI as 1280x720p (clk_vid then 74.25 MHz) instead of 720x480p
@@ -206,7 +212,11 @@ wire [28:0] dv_try = {dv_rem[26:0], dv_num[27]} - {1'b0, dv_den};
 // comes 2 output lines after that.  (v is set a clock after the lock,
 // with the coming frame's line count and mode: v_tot changes from frame to
 // frame in interlace.)
-wire [9:0] top    = v224_s ? 10'd8 : 10'd0;
+// (0.39) top moves with the menu's HDMI up-down: + is down (more lines
+// above the picture), - up; 10-bit two's complement from here on
+reg  [27:0] pos_v = 0, pos_v1 = 0;
+always @(posedge clk_vid) begin pos_v1 <= pos; pos_v <= pos_v1; end
+wire [9:0] top    = (v224_s ? 10'd8 : 10'd0) + {{3{pos_v[13]}}, pos_v[13:7]};
 wire [9:0] k      = m720 ? 10'd3 : 10'd2;
 
 always @(posedge clk_vid) begin
@@ -270,7 +280,8 @@ always @(posedge clk_vid) begin
 			if (!(n > 10'd250 && n < 10'd330)) n = 10'd262;   // no sensible frame
 			vt = m720 ? n + {n[8:0], 1'b0} : {n[8:0], 1'b0};
 			n_cur <= n;
-			lr = {1'b0, vt} - {1'b0, k} + (m720 ? {1'b0, top} + {top, 1'b0} : {top, 1'b0}) - 11'd2;
+			// (0.39: top signed; lr stays positive, between 400 and 1110)
+			lr = {1'b0, vt} - {1'b0, k} + (m720 ? {top[9], top} + {top, 1'b0} : {top, 1'b0}) - 11'd2;
 			v  <= (lr >= {1'b0, vt}) ? lr[9:0] - vt : lr[9:0];
 			dv_num  <= {8'd0, f} * NUM + carry;
 			dv_den  <= {17'd0, DEN};
@@ -296,7 +307,7 @@ always @(posedge clk_vid) begin
 		else v_ok <= 0;                   // the frame lock jumped: blank until line 0
 	end
 end
-wire [10:0] src_s = {1'b0, vq} - {1'b0, top};          // signed: < 0 above the picture
+wire [10:0] src_s = {1'b0, vq} - {top[9], top};        // signed: < 0 above the picture
 wire        src_in = !src_s[10] && src_s[9:0] < (v224_s ? 10'd224 : 10'd239);
 wire  [1:0] src_line = src_s[1:0];
 
@@ -304,17 +315,29 @@ wire  [1:0] src_line = src_s[1:0];
 // (2 pixels a half-dot, 1024 wide), 720p 4:3 8/14 (896 wide: 4:3 for the 672 lines of a 224-line picture), 480p 8/11 (704)
 reg         a43 = 0;
 always @(posedge clk_vid) a43 <= aspect43;
-wire [10:0] X0  = m720 ? (a43 ? 11'd192 : 11'd128) : X0_480;
 wire [10:0] XW  = m720 ? (a43 ? 11'd896 : 11'd1024) : 11'd704;
 wire  [4:0] DENX = m720 ? (a43 ? 5'd14 : 5'd16) : 5'd11;
+// (0.39, as NEXTAtari800) the start moved by the menu's HDMI left-right, 2
+// output pixels a step at 480p, 3 at 720p; a start left of the line's first
+// pixel begins counting in the line before, in its blanking (X0S)
+wire signed [12:0] xs1 = $signed({{6{pos_v[6]}}, pos_v[6:0]});
+wire signed [12:0] xsh = m720 ? xs1 + (xs1 <<< 1) : (xs1 <<< 1);
+wire signed [12:0] x0n = $signed({2'b00, m720 ? (a43 ? 11'd192 : 11'd128) : X0_480}) + xsh;
+reg  signed [12:0] X0 = 13'sd8;
+reg         [10:0] X0S = 11'd7;
+always @(posedge clk_vid) begin
+	X0  <= x0n;
+	X0S <= (x0n <= 13'sd0) ? h_len - 1'd1 + x0n[10:0] : x0n[10:0] - 1'd1;
+end
 reg   [4:0] hx = 0;
 reg   [8:0] sx = 0;
 always @(posedge clk_vid) begin
-	if (h == X0 - 1'd1) begin hx <= 0; sx <= 0; end
+	if (h == X0S) begin hx <= 0; sx <= 0; end
 	else if (hx + 5'd8 >= DENX) begin hx <= hx + 5'd8 - DENX; sx <= sx + 1'd1; end
 	else hx <= hx + 5'd8;
 end
-wire        in_x   = (h >= X0) && (h < X0 + XW);
+wire signed [12:0] h_s = $signed({2'b00, h});
+wire        in_x   = (h_s >= X0) && (h_s < X0 + $signed({2'b00, XW}));
 wire  [8:0] sample = sx;
 
 reg  [14:0] pix15;
@@ -352,6 +375,107 @@ end
 // ------------------------------------------------------------------ 15 kHz RGB
 // The SNES's own picture, sampled in clk_pix.  In RGB mode the menu goes on
 // this signal instead (HDMI keeps the 480p picture without it).
+// ------------------------------------------------------------------ 15 kHz RGB position (0.39)
+// NEXTAtari800 moves its 15 kHz picture by sending it through a delay buffer
+// and taking the syncs from it at another point; NEXTSNES has no block RAM
+// left for that buffer, so here the picture stays where the SNES puts it and
+// its syncs are made again, earlier or later:
+//  - left-right: the line sync rises 4 clocks a step early (+, picture to
+//    the right), timed from the last line's length, or late (-);
+//  - up-down: the frame sync rises that many lines early (+, picture down),
+//    for the coming frame, from the line count of the frame before last (in
+//    interlace that is the same field), or late (-), and is as many lines long
+//    as the SNES's.  It starts and ends on the moved line syncs, so composite
+//    sync stays clean; when the SNES's own frame sync starts mid-line (the
+//    second field in interlace) the moved one does too.
+// With both at 0 the SNES's own syncs go out, exactly as before 0.39.
+reg  [27:0] pos_p = 0, pos_p1 = 0;
+always @(posedge clk_pix) begin pos_p1 <= pos; pos_p <= pos_p1; end
+wire  [6:0] px15 = pos_p[20:14];
+wire  [6:0] py15 = pos_p[27:21];
+wire        px_pos = ~px15[6] & |px15[5:0];         // left-right > 0
+wire  [6:0] py_mag = py15[6] ? -py15 : py15;       // |up-down|
+// early frame sync: up-down > 0, or 0 with the line sync early (its line 0
+// then starts in the frame before)
+wire        v_adv  = (~py15[6] & |py15[5:0]) | (~|py15 & px_pos);
+reg         mv15 = 0;
+reg   [2:0] hs_r = 0, vs_r = 0;
+always @(posedge clk_pix) begin hs_r <= {hs_r[1:0], hs_in}; vs_r <= {vs_r[1:0], vs_in}; mv15 <= |pos_p[27:14]; end
+wire        hs_up = hs_r[1] & ~hs_r[2], hs_dn = ~hs_r[1] & hs_r[2];
+wire        vs_up = vs_r[1] & ~vs_r[2], vs_dn = ~vs_r[1] & vs_r[2];
+
+// the line: clocks since the SNES's line sync rose, the last line's length
+// (1715 or so), its sync's width
+reg  [10:0] lcnt = 0, llen = 11'd1715;
+reg   [7:0] hwid = 8'd100;
+// the moved line sync rises at lcnt = hfire (early: a line's length less 4
+// a step, in the line before; late: 4 a step); hcnt counts from it, for the
+// half-line point
+wire  [8:0] h4 = {px15[6] ? -px15 : px15, 2'b00};
+reg  [10:0] hfire = 0;
+reg   [9:0] hcnt = 0;
+always @(posedge clk_pix) hfire <= px_pos ? llen - {2'b00, h4} : {2'b00, h4};
+wire        h_go = lcnt == hfire;
+always @(posedge clk_pix) if (h_go) hcnt <= 0; else if (hcnt != 10'h3FF) hcnt <= hcnt + 1'd1;
+wire        h_half = hcnt == llen[10:1];
+
+// the frame: lines since the SNES's frame sync rose (a line sync within 32
+// clocks after it is the frame's line 0 and not counted); per frame the
+// lines (the last, the one before) and whether the sync rose mid-line
+reg   [9:0] vline = 0, vtot_a = 10'd262, vtot_b = 10'd262;
+reg   [5:0] since_v = 6'h3F;
+reg         half_c = 0, half_a = 0;
+reg   [3:0] vlen = 4'd3;
+wire        v_end = lcnt > 11'd1680;                // a frame sync just before a line sync (lines are 1715 clocks)
+always @(posedge clk_pix) begin
+	if (hs_up) begin
+		lcnt <= 0;
+		if (lcnt > 11'd1500 && lcnt < 11'd1950) llen <= lcnt + 1'd1;
+		if (since_v[5]) vline <= vline + 1'd1;
+	end
+	else if (lcnt != 11'h7FF) lcnt <= lcnt + 1'd1;
+	if (hs_dn) hwid <= (lcnt > 11'd254) ? 8'd255 : lcnt[7:0] + 1'd1;
+	if (vs_up) begin
+		since_v <= 0;
+		vline   <= 0;
+		vtot_a  <= v_end ? vline + 1'd1 : vline;
+		vtot_b  <= vtot_a;
+		half_a  <= half_c;
+		half_c  <= |lcnt[10:5] && !v_end;
+	end
+	else if (!since_v[5]) since_v <= since_v + 1'd1;
+	if (vs_dn) vlen <= (v_end ? vline + 1'd1 : vline) > 10'd15 ? 4'd15 : (v_end ? vline[3:0] + 1'd1 : vline[3:0]);
+end
+
+// the moved syncs
+reg   [7:0] hleft = 0;
+reg         hs_m = 0, vs_m = 0;
+reg   [3:0] vleft = 0;
+reg         vpend = 0, vpend_to = 0, vh_l = 0;
+wire  [9:0] v_of  = vline + {9'd0, px_pos};        // the line a moved line sync starts (early: the next)
+wire  [9:0] vtgt  = v_adv ? vtot_b - {3'd0, py_mag} : {3'd0, py_mag};
+wire        vhalf = v_adv ? half_a : half_c;
+always @(posedge clk_pix) begin
+	if (h_go) begin hs_m <= 1; hleft <= hwid; end
+	else if (hleft > 8'd1) hleft <= hleft - 1'd1;
+	else hs_m <= 0;
+	if (h_go && !vpend) begin
+		if (!vs_m && v_of == vtgt) begin
+			vleft <= vlen; vh_l <= vhalf;
+			if (vhalf) begin vpend <= 1; vpend_to <= 1; end else vs_m <= 1;
+		end
+		else if (vs_m) begin
+			if (vleft <= 4'd1) begin
+				if (vh_l) begin vpend <= 1; vpend_to <= 0; end else vs_m <= 0;
+			end
+			vleft <= vleft - 1'd1;
+		end
+	end
+	if (vpend && h_half) begin vs_m <= vpend_to; vpend <= 0; end
+end
+wire        hs_15 = mv15 ? hs_m : hs_in;
+wire        vs_15 = mv15 ? vs_m : vs_in;
+
 reg  [14:0] p15_s = 0;
 reg  [2:0] c15_s = 0;          // {blank, hs, vs}
 reg  [23:0] rgb15 = 0;
@@ -362,7 +486,7 @@ reg   [8:0] v15 = 0;
 always @(posedge clk_pix) begin
 	sel15 <= rgb15k;
 	p15_s <= pix_hold;
-	c15_s <= {blank15_d[2], hs_in, vs_in};
+	c15_s <= {blank15_d[2], hs_15, vs_15};      // (0.39: the moved syncs, when the RGB position is set)
 	// black outside the picture: a TV takes its black level from the back
 	// porch, so colour there darkens everything
 	// no SNES picture (no game loaded yet): a 15 kHz frame of our own, so

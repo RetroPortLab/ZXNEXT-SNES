@@ -95,6 +95,7 @@ module host_soc #(
 	// video options: [1:0] scanlines (0 off, 1 25 %, 2 50 %, 3 75 %), [2] HDMI fit
 	// all 754 pixels, [8:3] HDMI crop start (17 = centred), [9] status boxes
 	output reg [15:0] video_cfg = 16'h0288,
+	output reg [27:0] pos_cfg = 0,          // (0.39, register 0x32) the picture's position: HDMI x, y, RGB x, y, 7 bits each
 
 	// core control (PCENext): written by the firmware, meaning set by the core
 	output reg [31:0] core_cfg = 0,
@@ -474,6 +475,7 @@ always @(posedge clk) begin
 				6'h2D: begin str_on <= mem_wdata[24]; str_a <= mem_wdata[21:1]; end
 				6'h19: joy_mask <= mem_wdata[21:0];
 				6'h1B: video_cfg <= mem_wdata[15:0];
+				6'h32: pos_cfg <= mem_wdata[27:0];
 				6'h1C: core_cfg <= mem_wdata;
 				6'h29: pad_map <= mem_wdata[26:0];
 				6'h2E: audio_cfg <= mem_wdata[7:0];

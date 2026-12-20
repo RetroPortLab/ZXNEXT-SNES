@@ -108,6 +108,7 @@ STARTUPE2 #(.PROG_USR("FALSE"), .SIM_CCLK_FREQ(0.0)) startup
 // ------------------------------------------------------------------ clocks
 wire  [7:0] misc;
 wire [15:0] video_cfg;
+wire [27:0] pos_cfg;           // (0.39) the picture's position
 wire clk_sys, clk_pix, clk_ph, clk_vid, clk_vid5, locked;
 // HDMI 720p (video_cfg[14]), but not in 15 kHz RGB mode (misc[1]): the menu
 // is then on the RGB picture, which runs from the 480p clock
@@ -217,6 +218,7 @@ snesnext_core core
 	.pal         (),
 	.misc        (misc),
 	.video_cfg   (video_cfg),
+	.pos_cfg     (pos_cfg),
 	.vid_dbg1    ({2'd0, dbg_snes_lines, dbg_frame_clks}),
 	.vid_dbg2    ({11'd0, dbg_lock_v, dbg_out_lines})
 );
@@ -246,6 +248,7 @@ video_snes video
 	.pcm_r    (pcm_r),
 	.pcm_ce   (pcm_ce),
 	.scanlines(video_cfg[1:0]),
+	.pos      (pos_cfg),
 	.dvi_mode (misc[2]),
 	.mode720  (sel720),
 	.io_osd   (io_osd),

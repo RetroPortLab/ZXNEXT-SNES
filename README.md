@@ -7,7 +7,17 @@ MiSTer's SNES core (by srg320) to the Next, by Tyke (Retro Port Lab).
 
 ![NEXTSNES](assets/core_snes.png)
 
-## What's new in 0.38
+## What's new in 0.39
+
+- **Picture position:** move the picture left, right, up or down, on its own
+  for HDMI (and the VGA connector at 31 kHz) and for 15 kHz RGB. The four
+  settings are on the Picture page, as on the Atari 7800 and Atari 800 cores.
+- **Ready for core updates:** the core now carries its version number where
+  the Next's firmware can read it. With a future Next firmware update the
+  Next can tell when the core on your SD card is newer than the installed
+  one and offer to update it.
+
+### New in 0.38
 
 - **4 MB games fixed:** 4 MB games work again (0.37 said "reinstall the core
   first" even with the core installed).
@@ -33,7 +43,7 @@ MiSTer's SNES core (by srg320) to the Next, by Tyke (Retro Port Lab).
 
 ## Contents
 
-- [What's new in 0.38](#whats-new-in-038)
+- [What's new in 0.39](#whats-new-in-039)
 - [What it does](#what-it-does)
 - [What you need](#what-you-need)
 - [Installing](#installing)
@@ -195,6 +205,11 @@ The **Picture** page:
 | Aspect ratio | At 720p: 4:3, or "sharp, wider" (every dot 4 pixels). 480p is always 4:3 |
 | Hires blend | Blends pseudo-high-resolution lines, which some games use for transparency |
 | Scanlines | Off, 25 %, 50 % or 75 % |
+| HDMI left-right, HDMI up-down | Moves the picture on HDMI (and VGA at 31 kHz), -50 to +50. + moves it right or down |
+| RGB left-right, RGB up-down | Moves the picture on a 15 kHz RGB screen (TV or monitor), -50 to +50. + moves it right or down. Dimmed when the VGA connector isn't giving 15 kHz RGB |
+
+On a position line, left and right move the picture a step, and Enter puts
+it back in the middle (0).
 
 The **Sound** page:
 
